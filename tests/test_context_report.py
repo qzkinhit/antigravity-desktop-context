@@ -3,6 +3,8 @@
 Run with: python -m unittest discover tests
 """
 
+from __future__ import annotations
+
 import importlib.util
 import json
 import os
@@ -288,28 +290,28 @@ class ReportTest(unittest.TestCase):
 
     # --- model label and context limit ---
 
-    def test_native_window_and_label_from_model_id(self):
+    def test_request_budget_and_label_from_model_id(self):
         self.basic_steps()
-        self.db.generation([group(7, 300, ("0: USER_INPUT", 300))], max_context=256_000,
-                           model="gemini-3.8-flash-medium", display_name="")
+        self.db.generation([group(7, 300, ("0: USER_INPUT", 300))], max_context=512_000,
+                           model="gemini-4-neon-high", display_name="")
         r = self.report()
-        self.assertEqual(r["model"], "Gemini 3.8 Flash (Medium)")
-        self.assertEqual(r["limit_tokens"], 1_048_576)
-        self.assertEqual(r["request_budget_tokens"], 256_000)
-        self.assertIn("Gemini 3.8 Flash (Medium) · 300/1.0M tokens", self.run_report())
+        self.assertEqual(r["model"], "Gemini 4 Neon (High)")
+        self.assertEqual(r["limit_tokens"], 512_000)
+        self.assertEqual(r["request_budget_tokens"], 512_000)
+        self.assertIn("Gemini 4 Neon (High) · 300/512.0k tokens", self.run_report())
 
-    def test_model_catalog_overrides_table(self):
+    def test_model_catalog_overrides_when_no_request_budget(self):
         self.basic_steps()
         self.db.generation([group(1, 100), group(7, 300, ("0: USER_INPUT", 300))],
-                           model="gemini-9-test-high", display_name="")
+                           max_context=0, model="custom-9-test-high", display_name="")
         catalog = self.home / "catalog.json"
-        catalog.write_text(json.dumps({"gemini-9-test-high": {"maxTokens": 2_000_000, "displayName": "Gemini 9 Test (High)"}}))
+        catalog.write_text(json.dumps({"custom-9-test-high": {"maxTokens": 2_000_000, "displayName": "Custom 9 Test (High)"}}))
         r = self.report("--model-catalog", str(catalog))
-        self.assertEqual((r["model"], r["limit_tokens"]), ("Gemini 9 Test (High)", 2_000_000))
+        self.assertEqual((r["model"], r["limit_tokens"]), ("Custom 9 Test (High)", 2_000_000))
         self.assertEqual(r["heading"], "Token usage by category")
         self.assertEqual(r["grid_segments"], [100, 300, 0, 0, 0])
         self.assertTrue(r["text"].startswith("└ Context Usage"))
-        self.assertIn("Gemini 9 Test (High) · 400/2M tokens", r["text"])
+        self.assertIn("Custom 9 Test (High) · 400/2M tokens", r["text"])
 
     def test_unknown_model_falls_back_to_request_budget(self):
         self.basic_steps()
@@ -354,7 +356,7 @@ class FormatTest(unittest.TestCase):
 
     def test_native_windows(self):
         for slug, tokens in {"claude-sonnet-5-5-low": 1_000_000, "claude-opus-4-6-thinking": 250_000,
-                             "gpt-oss-120b-medium": 131_072, "gemini-4-argon-high": 1_048_576}.items():
+                             "gpt-oss-120b-medium": 131_072, "gemini-4-neon-high": 512_000}.items():
             gen = context_report.Msg(f(3, f(28, slug)))
             self.assertEqual(context_report.context_limit(gen), tokens)
 

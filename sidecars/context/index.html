@@ -97,7 +97,36 @@
     border-radius: 7px;
   }
   .acct-claim button { font-size: 11px; padding: 2px 7px; color: var(--fg); border-color: color-mix(in srgb, var(--c-amber) 50%, transparent); }
-  .qtag.q-snap { color: var(--c-custom); border-color: color-mix(in srgb, var(--c-custom) 45%, transparent); }
+  .acct-alias-form {
+    display: flex; align-items: center; gap: 6px; margin: -4px 0 10px; padding: 5px 8px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 7px;
+  }
+  .acct-alias-form input {
+    flex: 1; min-width: 0; font: inherit; font-size: 11.5px; color: var(--fg);
+    background: transparent; border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px;
+  }
+  .icon-btn { padding: 2px 5px; font-size: 11px; line-height: 1.3; }
+  .amber { color: var(--c-amber); }
+  .warn-banner {
+    margin: 6px 0 8px; padding: 5px 8px; font-size: 11.5px; color: var(--c-amber);
+    background: color-mix(in srgb, var(--c-amber) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--c-amber) 35%, transparent);
+    border-radius: 7px;
+  }
+  button.relay-on {
+    color: var(--c-amber);
+    background: color-mix(in srgb, var(--c-amber) 16%, transparent);
+    border-color: color-mix(in srgb, var(--c-amber) 55%, transparent);
+  }
+  .conv-filter-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin: 4px 0 6px;
+  }
+  .conv-search {
+    flex: 1; min-width: 110px; font: inherit; font-size: 11.5px; color: var(--fg);
+    background: var(--card); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px;
+  }
+  .qtag.q-snap { color: var(--c-custom); border-color: color-mix(in srgb, var(--c-custom) 45%, transparent); } }
+  .qtag.q-early { color: var(--c-agent); border-color: color-mix(in srgb, var(--c-agent) 45%, transparent); }
   .nav-right { display: flex; align-items: center; gap: 4px; }
   .tabs {
     display: inline-flex;
@@ -375,6 +404,7 @@
   const POLL_MS = 3000;
   const LANG_KEY = 'desktop-context-lang';
   const ACCT_MODE_KEY = 'desktop-context-acct-mode';
+  const PRIVACY_KEY = 'desktop-context-privacy-mask';
   const UNASSIGNED_ACCOUNT = '__unassigned__';
   const SEGMENT_COLORS = ['var(--c-system)', 'var(--c-user)', 'var(--c-agent)', 'var(--c-tool)', 'var(--c-custom)'];
   const CONVERSATION = { user: 'var(--c-user)', agent: 'var(--c-agent)', tool: 'var(--c-tool)', system_messages: 'var(--c-sysmsg)' };
@@ -414,14 +444,34 @@
       acctModeCombined: '混合全部',
       acctCurrentTag: '当前',
       acctOfflineTag: '离线',
-      acctUnassigned: '历史未归属',
+      acctUnassigned: '中转站 / API',
       acctAllSummary: (n) => `已追踪 ${n} 个账号`,
-      acctClaimHint: (n) => `有 ${n} 条旧调用未归属账号`,
-      acctClaimBtn: '归入当前账号',
-      acctClaiming: '归属中…',
+      acctClaimHint: (n) => `中转站 / 未归属共 ${n} 条记录`,
+      acctClaimBtn: '转入账号',
+      acctClaimPlaceholder: '输入或选择目标账号邮箱',
+      acctClaiming: '转移中…',
+      relayBtn: '⚡ 中转',
+      relayTitle: '中转站模式：开启后新调用自动记入「中转站 / API」，不计入 Google 账号',
+      deltaTag: '增量校准',
+      burnRate: (v) => `${v}/h`,
+      savedViaCachePct: (v, p) => `缓存省 ${v}${p > 0 ? ` (${p}%)` : ''}`,
+      searchConvsPlaceholder: '搜索会话标题…',
+      srcAll: '全部',
+      srcApp: '桌面端',
+      srcCli: 'CLI',
       acctMultiSession: (n) => `跨 ${n} 个账号`,
       acctCombinedNote: '混合模式：已用金额为全部账号合并统计，百分比来自当前登录账号',
       acctOfflineNote: (t) => `当前查看离线账号快照（上次同步 ${t}），切回该账号登录后自动刷新实时百分比`,
+      aliasEditTitle: '设置账号备注名（如：美区主号 / 日区学生号）',
+      aliasPlaceholder: '输入账号备注名（留空清除）',
+      privacyTitle: '截图打码：隐藏/显示完整邮箱地址',
+      earlyResetTag: '提前重置',
+      paceExhaustWarn: (s) => `⚡ 按当前速度约 ${s} 后触顶`,
+      paceHealthy: '✓ 消耗节奏健康（低于时间进度）',
+      ctxSubLimit: (b, n) => `压缩阈值 ${b} · 模型物理窗口 ${n}`,
+      ctxCompactWarn: (p) => `已达压缩阈值的 ${p}%，建议适时运行 /compact 压缩上下文以节省额度`,
+      exportCsv: '导出 CSV',
+      exportTitle: '导出当前区间统计数据为 CSV',
       byAccount: '按账号分布',
       accountCount: (n) => `${n} 个分组`,
       estLimit: '预估总额度',
@@ -604,14 +654,34 @@
       acctModeCombined: 'Combined',
       acctCurrentTag: 'active',
       acctOfflineTag: 'offline',
-      acctUnassigned: 'Unassigned history',
+      acctUnassigned: 'Relay / API',
       acctAllSummary: (n) => `${n} account${n > 1 ? 's' : ''} tracked`,
-      acctClaimHint: (n) => `${n} older call${n > 1 ? 's' : ''} unassigned`,
-      acctClaimBtn: 'Assign to active',
-      acctClaiming: 'Assigning…',
+      acctClaimHint: (n) => `${n} call${n > 1 ? 's' : ''} in Relay / Unassigned`,
+      acctClaimBtn: 'Transfer',
+      acctClaimPlaceholder: 'Target account email',
+      acctClaiming: 'Transferring…',
+      relayBtn: '⚡ Relay',
+      relayTitle: 'Relay mode: when ON, new calls are recorded under Relay / API instead of your Google account',
+      deltaTag: 'Delta slope',
+      burnRate: (v) => `${v}/h`,
+      savedViaCachePct: (v, p) => `Saved ${v}${p > 0 ? ` (${p}%)` : ''}`,
+      searchConvsPlaceholder: 'Filter conversations…',
+      srcAll: 'All',
+      srcApp: 'App',
+      srcCli: 'CLI',
       acctMultiSession: (n) => `${n} accounts`,
       acctCombinedNote: 'Combined mode: local spend sums all accounts; % comes from the active account',
       acctOfflineNote: (t) => `Viewing offline account snapshot (last synced ${t}). Sign into this account to refresh live %.`,
+      aliasEditTitle: 'Set account nickname (e.g. Main Pro / Student)',
+      aliasPlaceholder: 'Account nickname (leave empty to clear)',
+      privacyTitle: 'Privacy mask: hide/show full email addresses for screenshots',
+      earlyResetTag: 'Early reset',
+      paceExhaustWarn: (s) => `⚡ Est. cap reached in ${s} at current pace`,
+      paceHealthy: '✓ Healthy pace (below time elapsed)',
+      ctxSubLimit: (b, n) => `Compaction budget ${b} · Native window ${n}`,
+      ctxCompactWarn: (p) => `${p}% of compaction budget used — consider /compact to save quota`,
+      exportCsv: 'CSV',
+      exportTitle: 'Export current range breakdown as CSV',
       byAccount: 'By Account',
       accountCount: (n) => `${n} group${n > 1 ? 's' : ''}`,
       estLimit: 'Est. Total Limit',
@@ -783,6 +853,12 @@
     return 'account';
   }
 
+  function detectPrivacyMask() {
+    try {
+      return localStorage.getItem(PRIVACY_KEY) === '1';
+    } catch { return false; }
+  }
+
   let lang = detectLang();
   const L = () => I18N[lang] || I18N.zh;
   document.title = L().title;
@@ -790,10 +866,16 @@
   let workspace = '';
   let activeTab = 'context'; // 'context' | 'session' | 'quota' | 'history' | 'pricing'
   let accountMode = detectAccountMode(); // 'account' | 'combined'
+  let privacyMask = detectPrivacyMask();
+  let editingAlias = false;
+  let showTransferForm = false;
+  let transferTargetEmail = '';
   let selectedAccount = ''; // '' = auto-follow active account
   let accountsSummary = null;
   let claimingUnassigned = false;
   let historyRange = '7d';   // 'today' | '7d' | '30d' | 'all' | 'custom'
+  let historySearch = '';
+  let historySourceFilter = 'all'; // 'all' | 'app' | 'cli'
   let customStart = '';
   let customEnd = '';
   let chartMetric = 'cost';  // 'cost' | 'tokens' | 'cache'
@@ -880,9 +962,24 @@
 
   // --- Shared UI helpers -----------------------------------------------------
 
-  function accountLabel(acc) {
+  function maskEmail(email) {
+    if (!privacyMask || !email || !email.includes('@')) return email;
+    const [u, d] = email.split('@');
+    const head = u.length <= 2 ? u.slice(0, 1) : u.slice(0, 2);
+    return `${head}***@${d}`;
+  }
+
+  function findAccountMeta(email) {
+    if (!email || !accountsSummary?.accounts) return null;
+    return accountsSummary.accounts.find((a) => a.email === email) || null;
+  }
+
+  function accountLabel(acc, explicitAlias = '') {
     if (!acc || acc === UNASSIGNED_ACCOUNT) return L().acctUnassigned;
-    return acc;
+    const meta = findAccountMeta(acc);
+    const alias = explicitAlias || meta?.alias || '';
+    const dispEmail = maskEmail(acc);
+    return alias ? `${alias} (${dispEmail})` : dispEmail;
   }
 
   function effectiveAccount() {
@@ -901,37 +998,60 @@
     if (activeTab === 'pricing') return '';
     const t = L();
     const activeEmail = accountsSummary?.active_account || '';
+    const loggedInEmail = accountsSummary?.logged_in_account || (activeEmail !== UNASSIGNED_ACCOUNT ? activeEmail : '');
+    const relayOn = Boolean(accountsSummary?.relay_override);
     const list = accountsSummary?.accounts || [];
     const unassigned = Number(accountsSummary?.unassigned_calls || 0);
-    const curVal = selectedAccount || activeEmail;
+    const curVal = selectedAccount || activeEmail || UNASSIGNED_ACCOUNT;
+    const canAlias = accountMode === 'account' && curVal && curVal !== UNASSIGNED_ACCOUNT;
+    const curMeta = canAlias ? findAccountMeta(curVal) : null;
 
     let rightHtml = '';
     if (accountMode === 'account') {
       const opts = [];
       for (const a of list) {
-        const tag = a.is_active ? t.acctCurrentTag : t.acctOfflineTag;
+        const isCurLogin = !relayOn && a.email === loggedInEmail;
+        const tag = isCurLogin ? t.acctCurrentTag : t.acctOfflineTag;
         const planPart = a.plan ? ` · ${a.plan}` : '';
-        opts.push(`<option value="${esc(a.email)}"${curVal === a.email ? ' selected' : ''}>${esc(a.email)} (${esc(tag)}${esc(planPart)})</option>`);
+        const nameLabel = a.alias ? `${a.alias} (${maskEmail(a.email)})` : maskEmail(a.email);
+        opts.push(`<option value="${esc(a.email)}"${curVal === a.email ? ' selected' : ''}>${esc(nameLabel)} [${esc(tag)}${esc(planPart)}]</option>`);
       }
-      if (unassigned > 0) {
-        opts.push(`<option value="${UNASSIGNED_ACCOUNT}"${curVal === UNASSIGNED_ACCOUNT ? ' selected' : ''}>${esc(t.acctUnassigned)} (${unassigned})</option>`);
-      }
-      if (!opts.length) {
-        rightHtml = `<span class="dim" style="font-size:11.5px">${esc(activeEmail || '--')}</span>`;
-      } else {
-        rightHtml = `<select class="acct-select" id="acct-select">${opts.join('')}</select>`;
-      }
+      const relayTag = relayOn ? ` [${t.acctCurrentTag}]` : '';
+      opts.push(`<option value="${UNASSIGNED_ACCOUNT}"${curVal === UNASSIGNED_ACCOUNT ? ' selected' : ''}>${esc(t.acctUnassigned)} (${unassigned})${esc(relayTag)}</option>`);
+      const selectEl = `<select class="acct-select" id="acct-select">${opts.join('')}</select>`;
+      const aliasBtn = canAlias
+        ? `<button class="icon-btn${editingAlias ? ' active-pill' : ''}" id="toggle-alias" title="${esc(t.aliasEditTitle)}">✎</button>`
+        : '';
+      rightHtml = `${selectEl}${aliasBtn}`;
     } else {
       const countText = list.length ? t.acctAllSummary(list.length) : t.acctModeCombined;
-      rightHtml = `<span class="dim" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(activeEmail)}">${esc(countText)}${activeEmail ? ` · ${esc(activeEmail)}` : ''}</span>`;
+      const activeDisp = relayOn ? t.acctUnassigned : (loggedInEmail ? accountLabel(loggedInEmail) : '');
+      rightHtml = `<span class="dim" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(activeDisp)}">${esc(countText)}${activeDisp ? ` · ${esc(activeDisp)}` : ''}</span>`;
     }
+    const relayBtn = `<button class="icon-btn${relayOn ? ' relay-on' : ''}" id="toggle-relay" title="${esc(t.relayTitle)}">${esc(t.relayBtn)}</button>`;
+    const privacyBtn = `<button class="icon-btn${privacyMask ? ' active-pill' : ''}" id="toggle-privacy" title="${esc(t.privacyTitle)}">${privacyMask ? '🙈' : '👁'}</button>`;
 
-    const showClaim = accountMode === 'account' && unassigned > 0 && activeEmail && (!selectedAccount || selectedAccount === activeEmail);
-    const claimHtml = showClaim ? `
+    const aliasFormHtml = (editingAlias && canAlias) ? `
+      <div class="acct-alias-form">
+        <input type="text" id="alias-input" maxlength="40" value="${esc(curMeta?.alias || '')}" placeholder="${esc(t.aliasPlaceholder)}">
+        <button id="cancel-alias">${esc(t.cancel)}</button>
+        <button class="primary" id="save-alias">${esc(t.save)}</button>
+      </div>` : '';
+
+    const showTransferBanner = accountMode === 'account' && unassigned > 0 && curVal === UNASSIGNED_ACCOUNT;
+    const defaultTarget = transferTargetEmail || loggedInEmail || (list[0]?.email || '');
+    const datalistOpts = list.map((a) => `<option value="${esc(a.email)}"></option>`).join('');
+    const claimHtml = showTransferBanner ? (showTransferForm ? `
+      <div class="acct-alias-form">
+        <input type="email" list="known-acct-emails" id="transfer-email-input" value="${esc(defaultTarget)}" placeholder="${esc(t.acctClaimPlaceholder)}">
+        <datalist id="known-acct-emails">${datalistOpts}</datalist>
+        <button id="cancel-transfer">${esc(t.cancel)}</button>
+        <button class="primary" id="confirm-transfer"${claimingUnassigned ? ' disabled' : ''}>${esc(claimingUnassigned ? t.acctClaiming : t.acctClaimBtn)}</button>
+      </div>` : `
       <div class="acct-claim">
         <span>${esc(t.acctClaimHint(unassigned))}</span>
-        <button id="claim-unassigned"${claimingUnassigned ? ' disabled' : ''}>${esc(claimingUnassigned ? t.acctClaiming : t.acctClaimBtn)}</button>
-      </div>` : '';
+        <button id="open-transfer">${esc(t.acctClaimBtn)}</button>
+      </div>`) : '';
 
     return `
       <div class="acct-bar">
@@ -939,8 +1059,8 @@
           <button class="pill${accountMode === 'account' ? ' active-pill' : ''}" data-acct-mode="account">${esc(t.acctModeAccount)}</button>
           <button class="pill${accountMode === 'combined' ? ' active-pill' : ''}" data-acct-mode="combined">${esc(t.acctModeCombined)}</button>
         </div>
-        <div class="acct-bar-right">${rightHtml}</div>
-      </div>${claimHtml}`;
+        <div class="acct-bar-right">${rightHtml}${relayBtn}${privacyBtn}</div>
+      </div>${aliasFormHtml}${claimHtml}`;
   }
 
   function accountsBreakdownSection(byAccount) {
@@ -952,7 +1072,7 @@
         ${byAccount.map((a) => `
           <div class="list-item">
             <div class="list-top">
-              <span class="list-name">${esc(accountLabel(a.account))}${a.plan ? ` <span class="qtag" style="margin-left:4px">${esc(a.plan)}</span>` : ''}</span>
+              <span class="list-name">${esc(accountLabel(a.account, a.alias || ''))}${a.plan ? ` <span class="qtag" style="margin-left:4px">${esc(a.plan)}</span>` : ''}</span>
               <span class="list-cost num">${fmtUsd(a.cost_usd)}</span>
             </div>
             <div class="list-sub num">
@@ -1196,6 +1316,13 @@
 
     const r = report;
     const limit = r.limit_tokens;
+    const nativeLim = Number(r.native_limit_tokens || 0);
+    const subLimNote = (limit && nativeLim > limit)
+      ? `<div class="dim num" style="font-size:11px;margin:-6px 0 8px">${esc(t.ctxSubLimit(fmtTok(limit), fmtTok(nativeLim)))}</div>`
+      : '';
+    const compactWarn = (limit && r.used_pct >= 80)
+      ? `<div class="warn-banner">${esc(t.ctxCompactWarn(r.used_pct.toFixed(1)))}</div>`
+      : '';
     const timeStr = new Date(r.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     return `
       <div class="top">
@@ -1207,7 +1334,9 @@
         <span class="of">/ ${limit ? fmtTok(limit) : esc(t.unknown)} tokens</span>
         ${limit ? `<span class="pct num">${r.used_pct.toFixed(1)}%</span>` : ''}
       </div>
+      ${subLimNote}
       ${grid(r)}
+      ${compactWarn}
       ${sessionSummaryStrip()}
       ${quotaSummaryStrip()}
       ${categories(r)}
@@ -1280,7 +1409,7 @@
         <div class="kpi">
           <div class="k"><span>${esc(t.estCost)}</span><span class="green">USD</span></div>
           <div class="v num">${fmtUsd(s.cost_usd)}</div>
-          <div class="s num green">${esc(t.savedViaCache(fmtUsd(s.cache_savings_usd)))}</div>
+          <div class="s num green">${esc(t.savedViaCachePct(fmtUsd(s.cache_savings_usd), s.cache_savings_pct || 0))}</div>
         </div>
         <div class="kpi">
           <div class="k"><span>${esc(t.cacheHitRate)}</span></div>
@@ -1377,7 +1506,10 @@
         <div class="pills">
           ${rangePills.map(([id, label]) => `<button class="pill${historyRange === id ? ' active-pill' : ''}" data-range="${id}">${esc(label)}</button>`).join('')}
         </div>
-        <button id="refresh-history" title="${esc(t.refreshHistory)}">↻</button>
+        <div style="display:flex;gap:4px">
+          ${historyData && !historyData.error && historyData.summary?.calls > 0 ? `<button id="export-csv" title="${esc(t.exportTitle)}">${esc(t.exportCsv)}</button>` : ''}
+          <button id="refresh-history" title="${esc(t.refreshHistory)}">↻</button>
+        </div>
       </div>
       ${historyRange === 'custom' ? `
         <div class="custom-range">
@@ -1391,7 +1523,15 @@
     if (historyData.error) return `${controls}<p class="empty">${esc(t.historyFailed)}${esc(historyData.message || historyData.error)}</p>`;
 
     const s = historyData.summary;
-    const convs = historyData.conversations || [];
+    const rawConvs = historyData.conversations || [];
+    const hasCli = rawConvs.some((c) => c.source === 'cli');
+    const qLower = historySearch.trim().toLowerCase();
+    const convs = rawConvs.filter((c) => {
+      if (historySourceFilter === 'app' && c.source === 'cli') return false;
+      if (historySourceFilter === 'cli' && c.source !== 'cli') return false;
+      if (qLower && !String(c.title || '').toLowerCase().includes(qLower) && !String(c.conversation_id || '').toLowerCase().includes(qLower)) return false;
+      return true;
+    });
     const spanLabel = historyData.start && historyData.end ? `${historyData.start} ~ ${historyData.end}` : t.noActivityRange;
     const timeStr = new Date(historyData.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -1401,7 +1541,7 @@
         <div class="kpi">
           <div class="k"><span>${esc(t.totalEstCost)}</span><span class="green">USD</span></div>
           <div class="v num">${fmtUsd(s.cost_usd)}</div>
-          <div class="s num green">${esc(t.savedViaCache(fmtUsd(s.cache_savings_usd)))}</div>
+          <div class="s num green">${esc(t.savedViaCachePct(fmtUsd(s.cache_savings_usd), s.cache_savings_pct || 0))}</div>
         </div>
         <div class="kpi">
           <div class="k"><span>${esc(t.cacheHitRate)}</span></div>
@@ -1423,13 +1563,22 @@
       ${tokenBreakdownSection(s, t.periodMetering)}
       ${accountMode === 'combined' ? accountsBreakdownSection(historyData.by_account) : ''}
       ${modelsSection(historyData.by_model)}
-      ${convs.length ? `
+      ${rawConvs.length ? `
         <section>
           <h2>${esc(t.topConversations)} <span class="hint">${esc(t.shownN(convs.length))}</span></h2>
+          <div class="conv-filter-bar">
+            <input type="text" class="conv-search" id="conv-search" value="${esc(historySearch)}" placeholder="${esc(t.searchConvsPlaceholder)}">
+            ${hasCli ? `
+              <div class="pills">
+                <button class="pill${historySourceFilter === 'all' ? ' active-pill' : ''}" data-src-filter="all">${esc(t.srcAll)}</button>
+                <button class="pill${historySourceFilter === 'app' ? ' active-pill' : ''}" data-src-filter="app">${esc(t.srcApp)}</button>
+                <button class="pill${historySourceFilter === 'cli' ? ' active-pill' : ''}" data-src-filter="cli">${esc(t.srcCli)}</button>
+              </div>` : ''}
+          </div>
           ${convs.slice(0, 15).map((c) => `
             <div class="list-item" title="${esc(c.conversation_id)}">
               <div class="list-top">
-                <span class="list-name">${esc(c.title)}${c.conversation_id === conversationId ? ` <span class="badge">${esc(t.currentBadge)}</span>` : ''}</span>
+                <span class="list-name">${esc(c.title)}${c.source === 'cli' ? ' <span class="qtag" style="margin-left:4px">CLI</span>' : ''}${c.conversation_id === conversationId ? ` <span class="badge">${esc(t.currentBadge)}</span>` : ''}</span>
                 <span class="list-cost num">${fmtUsd(c.cost_usd)}</span>
               </div>
               <div class="list-sub num">
@@ -1471,6 +1620,8 @@
           <div class="qtitle">
             <span>${esc(title)}</span>
             <span class="qtag${srcCls}">${esc(srcLabel)}</span>
+            ${w.early_reset ? `<span class="qtag q-early">${esc(t.earlyResetTag)}</span>` : ''}
+            ${w.est_method === 'delta' ? `<span class="qtag q-early">${esc(t.deltaTag)}</span>` : ''}
           </div>
           <div style="display:flex;align-items:center;gap:6px">
             ${w.used_pct != null ? `<span class="num" style="font-weight:600;font-size:13px">${w.used_pct.toFixed(1)}%</span>` : ''}
@@ -1496,12 +1647,17 @@
           </div>
         </div>
         ${w.low_confidence ? `<div class="dim" style="font-size:11px;margin-top:4px">${esc(t.lowConfHint)}</div>` : ''}
+        ${w.est_exhaust_sec != null
+          ? `<div class="amber num" style="font-size:11px;margin-top:4px">${esc(t.paceExhaustWarn(fmtCountdown(w.est_exhaust_sec)))}</div>`
+          : (w.anchored && w.used_pct != null && w.used_pct >= 1 && w.elapsed_pct >= 5
+            ? `<div class="green" style="font-size:11px;margin-top:4px">${esc(t.paceHealthy)}</div>`
+            : '')}
         <div class="qmeta num">
           <span>${esc(w.anchored ? t.resetSpan(fmtDateTime(w.last_reset_ts), fmtDateTime(w.next_reset_ts)) : t.rollingSpan(fmtDateTime(w.last_reset_ts)))}</span>
           ${w.remaining_sec != null ? `<span>${esc(t.resetCountdown(fmtCountdown(w.remaining_sec)))}</span>` : ''}
         </div>
         <div class="qmeta num" style="border-top:0;padding-top:2px;margin-top:2px">
-          <span>${esc(t.callsCount(w.summary.calls))} · ${fmtTok(w.summary.total_tokens)} tok</span>
+          <span>${esc(t.callsCount(w.summary.calls))} · ${fmtTok(w.summary.total_tokens)} tok${w.burn_usd_per_hour > 0 ? ` · ${esc(t.burnRate(fmtUsd(w.burn_usd_per_hour)))}` : ''}</span>
           <span>${esc(t.cacheHitShort)} ${w.summary.cache_hit_rate.toFixed(1)}% · <span class="green">${w.summary.cache_savings_usd > 0 ? '-' : ''}${fmtUsd(w.summary.cache_savings_usd)}</span></span>
         </div>
         ${isEditing ? `
@@ -1614,10 +1770,39 @@
 
   // --- Render & Events -------------------------------------------------------
 
+  function exportHistoryCsv() {
+    if (!historyData || historyData.error) return;
+    const lines = ['section,key,calls,input_tokens,cache_read_tokens,output_tokens,total_tokens,cache_hit_pct,cost_usd,cache_savings_usd'];
+    const pushRow = (sec, key, b) => {
+      const safeKey = `"${String(key ?? '').replace(/"/g, '""')}"`;
+      lines.push([
+        sec, safeKey, b.calls || 0, b.input_tokens || 0, b.cache_read_tokens || 0,
+        b.output_tokens || 0, b.total_tokens || 0, b.cache_hit_rate || 0,
+        b.cost_usd || 0, b.cache_savings_usd || 0,
+      ].join(','));
+    };
+    if (historyData.summary) pushRow('summary', `${historyData.start || ''}~${historyData.end || ''}`, historyData.summary);
+    for (const d of (historyData.daily || [])) pushRow('daily', d.date, d);
+    for (const a of (historyData.by_account || [])) pushRow('account', accountLabel(a.account, a.alias || ''), a);
+    for (const m of (historyData.by_model || [])) pushRow('model', m.display_name, m);
+    for (const c of (historyData.conversations || [])) pushRow('conversation', c.title, c);
+
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `antigravity-usage-${historyRange}-${isoToday(0)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function renderAll(force = false) {
     const key = JSON.stringify({
-      lang, activeTab, accountMode, selectedAccount, claimingUnassigned, accountsSummary,
-      historyRange, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
+      lang, activeTab, accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
+      selectedAccount, claimingUnassigned, accountsSummary,
+      historyRange, historySearch, historySourceFilter, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
       report: activeTab === 'context' ? report : null,
       sessionData: (activeTab === 'context' || activeTab === 'session') ? sessionData : null,
       quotaData: (activeTab === 'context' || activeTab === 'quota') ? quotaData : null,
@@ -1686,25 +1871,117 @@
         const val = acctSelect.value || '';
         const activeEmail = accountsSummary?.active_account || '';
         selectedAccount = val === activeEmail ? '' : val;
+        editingAlias = false;
+        showTransferForm = false;
         editingQuotaId = null;
         renderAll(true);
         refreshForAccountChange();
       });
     }
 
-    const claimBtn = document.getElementById('claim-unassigned');
-    if (claimBtn) {
-      claimBtn.addEventListener('click', async () => {
-        if (claimingUnassigned) return;
-        claimingUnassigned = true;
-        renderAll(true);
+    const relayBtn = document.getElementById('toggle-relay');
+    if (relayBtn) {
+      relayBtn.addEventListener('click', async () => {
+        const nextRelay = !Boolean(accountsSummary?.relay_override);
         try {
-          const res = await doFetch('/api/accounts/claim');
+          const res = await doFetch(`/api/accounts/relay?enabled=${nextRelay ? '1' : '0'}`);
           const data = await res.json();
           if (data.error) throw new Error(data.message || data.error);
           accountsSummary = data;
+          selectedAccount = nextRelay ? UNASSIGNED_ACCOUNT : '';
+          editingAlias = false;
+          showTransferForm = false;
+          renderAll(true);
+          refreshForAccountChange();
         } catch (err) {
-          alert(err.message || 'Claim failed');
+          alert(err.message || 'Toggle relay failed');
+        }
+      });
+    }
+
+    const privBtn = document.getElementById('toggle-privacy');
+    if (privBtn) {
+      privBtn.addEventListener('click', () => {
+        privacyMask = !privacyMask;
+        try { localStorage.setItem(PRIVACY_KEY, privacyMask ? '1' : '0'); } catch { /* ignore */ }
+        renderAll(true);
+      });
+    }
+
+    const aliasToggle = document.getElementById('toggle-alias');
+    if (aliasToggle) {
+      aliasToggle.addEventListener('click', () => {
+        editingAlias = !editingAlias;
+        renderAll(true);
+        if (editingAlias) document.getElementById('alias-input')?.focus();
+      });
+    }
+
+    const cancelAliasBtn = document.getElementById('cancel-alias');
+    if (cancelAliasBtn) {
+      cancelAliasBtn.addEventListener('click', () => {
+        editingAlias = false;
+        renderAll(true);
+      });
+    }
+
+    const saveAliasBtn = document.getElementById('save-alias');
+    if (saveAliasBtn) {
+      saveAliasBtn.addEventListener('click', async () => {
+        const targetEmail = selectedAccount || accountsSummary?.active_account || '';
+        const val = document.getElementById('alias-input')?.value || '';
+        try {
+          const qs = new URLSearchParams({ email: targetEmail, alias: val.trim() });
+          const res = await doFetch(`/api/accounts/alias?${qs}`);
+          const data = await res.json();
+          if (data.error) throw new Error(data.message || data.error);
+          accountsSummary = data;
+          editingAlias = false;
+          renderAll(true);
+          if (activeTab === 'history') fetchHistory();
+        } catch (err) {
+          alert(err.message || 'Save alias failed');
+        }
+      });
+    }
+
+    const openTransferBtn = document.getElementById('open-transfer');
+    if (openTransferBtn) {
+      openTransferBtn.addEventListener('click', () => {
+        showTransferForm = true;
+        renderAll(true);
+        document.getElementById('transfer-email-input')?.focus();
+      });
+    }
+
+    const cancelTransferBtn = document.getElementById('cancel-transfer');
+    if (cancelTransferBtn) {
+      cancelTransferBtn.addEventListener('click', () => {
+        showTransferForm = false;
+        renderAll(true);
+      });
+    }
+
+    const confirmTransferBtn = document.getElementById('confirm-transfer');
+    if (confirmTransferBtn) {
+      confirmTransferBtn.addEventListener('click', async () => {
+        if (claimingUnassigned) return;
+        const emailVal = (document.getElementById('transfer-email-input')?.value || '').trim().toLowerCase();
+        if (!emailVal) return;
+        transferTargetEmail = emailVal;
+        claimingUnassigned = true;
+        renderAll(true);
+        try {
+          const qs = new URLSearchParams({ email: emailVal });
+          const res = await doFetch(`/api/accounts/claim?${qs}`);
+          const data = await res.json();
+          if (data.error) throw new Error(data.message || data.error);
+          accountsSummary = data;
+          showTransferForm = false;
+          const activeEmail = data.active_account || '';
+          selectedAccount = emailVal === activeEmail ? '' : emailVal;
+        } catch (err) {
+          alert(err.message || 'Transfer failed');
         } finally {
           claimingUnassigned = false;
           renderAll(true);
@@ -1821,6 +2098,30 @@
 
     const refreshHistBtn = document.getElementById('refresh-history');
     if (refreshHistBtn) refreshHistBtn.addEventListener('click', () => fetchHistory());
+
+    const exportCsvBtn = document.getElementById('export-csv');
+    if (exportCsvBtn) exportCsvBtn.addEventListener('click', exportHistoryCsv);
+
+    const convSearchInput = document.getElementById('conv-search');
+    if (convSearchInput) {
+      convSearchInput.addEventListener('input', () => {
+        const pos = convSearchInput.selectionStart;
+        historySearch = convSearchInput.value;
+        renderAll(true);
+        const nextEl = document.getElementById('conv-search');
+        if (nextEl) {
+          nextEl.focus();
+          if (pos != null) nextEl.setSelectionRange(pos, pos);
+        }
+      });
+    }
+
+    main.querySelectorAll('[data-src-filter]').forEach((el) => {
+      el.addEventListener('click', () => {
+        historySourceFilter = el.getAttribute('data-src-filter') || 'all';
+        renderAll(true);
+      });
+    });
 
     main.querySelectorAll('[data-scope]').forEach((el) => {
       el.addEventListener('click', () => {

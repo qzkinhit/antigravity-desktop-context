@@ -1,7 +1,9 @@
 {
   "name": "desktop-context",
-  "title": "Context Usage",
-  "description": "The agy CLI's /context report as a live side panel: exact token usage by category, checkpoints and files in context. Zero tokens per refresh.",
-  "version": "1.0.0",
-  "logo": "assets/logo.svg"
+  "displayName": "Context Usage",
+  "description": "Live 512K context window breakdown, USD cost & cache hit analytics, 5h/1w Gemini & Claude quota estimator, and dual-mode multi-account tracking.",
+  "version": "1.2.0",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/qzkinhit/antigravity-desktop-context",
+  "homepage": "https://github.com/qzkinhit/antigravity-desktop-context"
 }

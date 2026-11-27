@@ -19,6 +19,7 @@ const SCRIPT = join(HERE, 'context_report.py');
 const USAGE_SCRIPT = join(HERE, 'usage_stats.py');
 const GEMINI_DIR = process.env.ANTIGRAVITY_GEMINI_DIR || join(homedir(), '.gemini');
 const CONVERSATIONS = join(GEMINI_DIR, 'antigravity', 'conversations');
+const CLI_CONVERSATIONS = join(GEMINI_DIR, 'antigravity-cli', 'conversations');
 const DATA_DIR = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || join(HERE, '.data');
 const CATALOG_PATH = join(DATA_DIR, 'model-catalog.json');
 const PRICING_PATH = join(DATA_DIR, 'pricing.json');
@@ -26,6 +27,7 @@ const USAGE_CACHE_PATH = join(DATA_DIR, 'usage-cache.json');
 const QUOTA_CONFIG_PATH = join(DATA_DIR, 'quota-config.json');
 const LEDGER_PATH = join(DATA_DIR, 'account-ledger.json');
 const SNAPSHOTS_PATH = join(DATA_DIR, 'account-snapshots.json');
+const RELAY_CONFIG_PATH = join(DATA_DIR, 'relay-config.json');
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 const QUOTA_TTL_MS = 30 * 1000;
 const LEDGER_SYNC_TTL_MS = 8 * 1000;
@@ -195,21 +197,76 @@ function readSnapshots() {
   }
 }
 
+function readRelayOverride() {
+  if (!existsSync(RELAY_CONFIG_PATH)) return false;
+  try {
+    const raw = JSON.parse(readFileSync(RELAY_CONFIG_PATH, 'utf8'));
+    return Boolean(raw && raw.relay_override);
+  } catch {
+    return false;
+  }
+}
+
+function writeRelayOverride(enabled) {
+  try {
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(RELAY_CONFIG_PATH, JSON.stringify({ relay_override: Boolean(enabled) }, null, 2));
+  } catch { /* ignore */ }
+}
+
 function writeAccountSnapshot(email, snap) {
   if (!email) return;
   try {
     const all = readSnapshots();
-    all[email] = snap;
+    const prev = all[email] || {};
+    const earlyResets = { ...(prev.early_resets || {}) };
+    const baselines = { ...(prev.baselines || {}) };
+    const nowSec = snap.saved_at || Math.floor(Date.now() / 1000);
+    const trackWindow = (wid, prevItem, curItem) => {
+      if (!curItem) return;
+      if (prevItem && prevItem.used_pct != null && curItem.used_pct != null) {
+        const prevReset = prevItem.next_reset_ts || 0;
+        const prevSaved = prev.saved_at || 0;
+        const naturalRollover = prevReset > 0 && prevReset <= nowSec && prevSaved < prevReset;
+        if (!naturalRollover && prevItem.used_pct - curItem.used_pct >= 3.0) {
+          earlyResets[wid] = nowSec;
+          delete baselines[wid];
+        }
+      }
+      if (curItem.used_pct != null) {
+        const curReset = curItem.next_reset_ts || 0;
+        const b = baselines[wid];
+        if (!b || (curReset && b.next_reset_ts && Math.abs(curReset - b.next_reset_ts) > 600) || curItem.used_pct < (b.pct ?? 0)) {
+          baselines[wid] = { next_reset_ts: curReset, pct: curItem.used_pct, ts: nowSec };
+        }
+      }
+    };
+    trackWindow('gemini-5h', prev.group_signals?.gemini?.live5h, snap.group_signals?.gemini?.live5h);
+    trackWindow('gemini-1w', prev.detected_weekly, snap.detected_weekly);
+    trackWindow('claude-5h', prev.group_signals?.claude?.live5h, snap.group_signals?.claude?.live5h);
+
+    all[email] = { ...snap, early_resets: earlyResets, baselines };
     mkdirSync(DATA_DIR, { recursive: true });
     writeFileSync(SNAPSHOTS_PATH, JSON.stringify(all, null, 2));
   } catch { /* ignore */ }
 }
 
+function extraConvArgs() {
+  return existsSync(CLI_CONVERSATIONS) ? ['--extra-conversations-dir', CLI_CONVERSATIONS] : [];
+}
+
 async function syncAccountLedger(force = false) {
   return withLedgerLock(async () => {
     const live = await fetchLiveQuota(force);
-    const activeEmail = live.account?.email || '';
-    const changedAccount = Boolean(lastLedgerSummary && activeEmail && lastLedgerSummary.active_account !== activeEmail);
+    const relayOverride = readRelayOverride();
+    const rawEmail = live.account?.email || '';
+    const stampEmail = relayOverride ? '' : rawEmail;
+    const changedAccount = Boolean(
+      lastLedgerSummary && (
+        (rawEmail && lastLedgerSummary.logged_in_account !== rawEmail)
+        || Boolean(lastLedgerSummary.relay_override) !== relayOverride
+      ),
+    );
     if (!force && !changedAccount && lastLedgerSummary && Date.now() - lastLedgerSyncAt < LEDGER_SYNC_TTL_MS && existsSync(LEDGER_PATH)) {
       return { live, ledger: lastLedgerSummary };
     }
@@ -219,17 +276,43 @@ async function syncAccountLedger(force = false) {
       USAGE_SCRIPT,
       '--mode', 'sync-ledger',
       '--conversations-dir', CONVERSATIONS,
+      ...extraConvArgs(),
       '--cache-file', USAGE_CACHE_PATH,
       '--ledger-file', LEDGER_PATH,
-      '--account-email', activeEmail,
-      '--account-name', live.account?.name || '',
-      '--account-plan', live.plan || '',
-      '--account-tier', live.account?.tier || '',
+      '--account-email', stampEmail,
+      '--account-name', stampEmail ? (live.account?.name || '') : '',
+      '--account-plan', stampEmail ? (live.plan || '') : '',
+      '--account-tier', stampEmail ? (live.account?.tier || '') : '',
     ];
     const out = await run(cmd, args, 30000);
-    lastLedgerSummary = JSON.parse(out);
+    const parsed = JSON.parse(out);
+    parsed.relay_override = relayOverride;
+    parsed.logged_in_account = rawEmail;
+    if (relayOverride) parsed.active_account = '__unassigned__';
+    lastLedgerSummary = parsed;
     lastLedgerSyncAt = Date.now();
     return { live, ledger: lastLedgerSummary };
+  });
+}
+
+async function setAccountAlias(targetEmail, alias) {
+  return withLedgerLock(async () => {
+    const live = await fetchLiveQuota(false);
+    const target = (targetEmail || live.account?.email || '').trim().toLowerCase();
+    if (!target) throw new Error('No account email specified.');
+    const { cmd, pre } = await findPython();
+    const args = [
+      ...pre,
+      USAGE_SCRIPT,
+      '--mode', 'set-alias',
+      '--ledger-file', LEDGER_PATH,
+      '--account-email', target,
+      '--account-alias', String(alias || '').trim(),
+    ];
+    const out = await run(cmd, args, 10000);
+    lastLedgerSummary = JSON.parse(out);
+    lastLedgerSyncAt = Date.now();
+    return lastLedgerSummary;
   });
 }
 
@@ -271,7 +354,8 @@ async function sessionUsage(conversationId, accountMode = 'combined', requestedA
     return { error: 'no-database' };
   }
   const { live, ledger } = await syncAccountLedger(false);
-  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, live.account?.email || '');
+  const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive);
   const cacheSlot = `${conversationId}|${mode}|${target}`;
   const key = [fileStamp(db), fileStamp(`${db}-wal`), fileStamp(PRICING_PATH), fileStamp(LEDGER_PATH)].join('|');
   const cached = sessionUsageCache.get(cacheSlot);
@@ -307,13 +391,15 @@ async function sessionUsage(conversationId, accountMode = 'combined', requestedA
 async function historyUsage(range, start, end, accountMode = 'combined', requestedAccount = '') {
   const validRange = ['today', '7d', '30d', 'all', 'custom'].includes(range) ? range : '7d';
   const { live, ledger } = await syncAccountLedger(false);
-  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, live.account?.email || '');
+  const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive);
   const { cmd, pre } = await findPython();
   const args = [
     ...pre,
     USAGE_SCRIPT,
     '--mode', 'history',
     '--conversations-dir', CONVERSATIONS,
+    ...extraConvArgs(),
     '--range', validRange,
     '--cache-file', USAGE_CACHE_PATH,
     '--ledger-file', LEDGER_PATH,
@@ -700,12 +786,12 @@ function readQuotaConfig(scopeKey = 'combined') {
 
 async function getQuota(forceLive = false, accountMode = 'combined', requestedAccount = '') {
   const { live, ledger } = await syncAccountLedger(forceLive);
-  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, live.account?.email || '');
+  const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive);
   const scopeKey = mode === 'account' ? target : 'combined';
   const cfg = readQuotaConfig(scopeKey);
   const nowSec = Math.floor(Date.now() / 1000);
 
-  const isActiveView = mode === 'combined' || !active || target === active;
   let signalPlan = live.plan;
   let signalAvailable = live.available;
   let signalSource = 'live';
@@ -716,9 +802,16 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
   };
   let detectedWeekly = live.detected_weekly || null;
 
+  const allSnapshots = readSnapshots();
+  const loggedInEmail = live.account?.email || '';
+  const snapForTarget = allSnapshots[mode === 'account' ? target : loggedInEmail] || null;
+  const earlyResets = snapForTarget?.early_resets || {};
+  const baselines = snapForTarget?.baselines || {};
+
+  const isActiveView = mode === 'combined' || (!loggedInEmail && target !== '__unassigned__') || (loggedInEmail && target === loggedInEmail);
   if (!isActiveView) {
-    const snap = readSnapshots()[target] || null;
-    signalSource = 'snapshot';
+    const snap = target === '__unassigned__' ? null : (allSnapshots[target] || null);
+    signalSource = target === '__unassigned__' ? 'rolling' : 'snapshot';
     if (snap) {
       signalPlan = snap.plan || '';
       snapshotSavedAt = snap.saved_at || null;
@@ -751,6 +844,9 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
 
   const buildSpec = (id, durationSec, det, filter) => {
     const man = cfg[id];
+    const minStart = earlyResets[id] || null;
+    const base = baselines[id] || null;
+    const baseFields = base ? { baseline_ts: base.ts, baseline_pct: base.pct } : {};
     if (man && man.enabled) {
       return {
         id,
@@ -766,12 +862,14 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
         id,
         duration_sec: durationSec,
         next_reset_ts: det.next_reset_ts,
+        min_start_ts: minStart,
+        ...baseFields,
         used_pct: det.used_pct,
         source: signalSource,
         ...filter,
       };
     }
-    return { id, duration_sec: durationSec, next_reset_ts: null, used_pct: null, source: 'rolling', ...filter };
+    return { id, duration_sec: durationSec, next_reset_ts: null, min_start_ts: minStart, used_pct: null, source: 'rolling', ...filter };
   };
 
   const geminiFilter = { exclude_prefixes: ['claude', 'gpt-oss'] };
@@ -790,6 +888,7 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
     USAGE_SCRIPT,
     '--mode', 'quota',
     '--conversations-dir', CONVERSATIONS,
+    ...extraConvArgs(),
     '--cache-file', USAGE_CACHE_PATH,
     '--ledger-file', LEDGER_PATH,
     '--account-mode', mode,
@@ -897,7 +996,31 @@ app.api('/api/accounts', async (data) => {
 app.api('/api/accounts/claim', async (data) => {
   try {
     const summary = await claimUnassignedEvents(data.email || '');
+    summary.relay_override = readRelayOverride();
     return { ...summary, updatedAt: new Date().toISOString() };
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
+app.api('/api/accounts/alias', async (data) => {
+  try {
+    const summary = await setAccountAlias(data.email || '', data.alias || '');
+    summary.relay_override = readRelayOverride();
+    return { ...summary, updatedAt: new Date().toISOString() };
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
+app.api('/api/accounts/relay', async (data) => {
+  try {
+    const enabled = data.enabled === '1' || data.enabled === 'true';
+    writeRelayOverride(enabled);
+    lastLedgerSyncAt = 0;
+    sessionUsageCache.clear();
+    const { ledger } = await syncAccountLedger(false);
+    return { ...ledger, updatedAt: new Date().toISOString() };
   } catch (err) {
     return { error: 'failed', message: err.message };
   }

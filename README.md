@@ -6,15 +6,21 @@ In contrast to other context monitors, which estimate usage from the conversatio
 
 ![The agy CLI's built-in /context next to the Context Usage panel in the Antigravity 2.0 desktop app, on the same conversation](docs/img/cli-vs-panel.png)
 
-## Fork Enhancements
+## Fork Enhancements / 增强特性
 
-Based on [`dimitr-io/antigravity-desktop-context`](https://github.com/dimitr-io/antigravity-desktop-context) and [`MaJingyiFighting/antigravity-desktop-context`](https://github.com/MaJingyiFighting/antigravity-desktop-context), this fork includes:
+Based on [`dimitr-io/antigravity-desktop-context`](https://github.com/dimitr-io/antigravity-desktop-context) and [`MaJingyiFighting/antigravity-desktop-context`](https://github.com/MaJingyiFighting/antigravity-desktop-context), this fork adds precision metering algorithms and multi-account workflows:
 
-- **512K real context window**: Prioritizes the conversation's actual `request_budget` (currently `512,000` tokens for Gemini 4) instead of the inflated 1M catalog value, so the usage bar and percentage reflect true compaction capacity.
-- **Dual-mode multi-account tracking (按账号 / 混合全部)**:
-  - **Per-Account mode**: Automatically attributes each new model call to the currently signed-in Google account, keeps quota calibrations separate per account, caches offline quota snapshots so you can inspect Account A even after switching to Account B, and provides a one-click button to assign pre-existing unassigned history.
-  - **Combined mode**: Aggregates usage across all accounts with a **By Account** breakdown in the History tab.
-- **USD cost, cache hit analytics, 5h/1w quotas, Swarm aggregation & bilingual (中/EN) UI**: Live session & historical cost metering, cache savings, Gemini and Claude/OSS 5h & 1w quota estimation, and Swarm/subagent rollups.
+- **512K Real Compaction Budget (512K 真实压缩阈值)**: Prioritizes each conversation's actual `request_budget` (`512,000` tokens on Gemini 4) over the 1M catalog ceiling, displays both the compaction budget and native model window, and warns when approaching auto-compaction (`≥80%`).
+- **Dual-Mode Multi-Account & Relay Station (`按账号` / `混合全部` + `⚡ 中转站 / API`)**:
+  - **Per-Account mode**: Incrementally attributes every generation call `(conversation_id, gen_idx)` to the active Google account, isolates manual quota calibrations per account, and caches offline quota snapshots so you can inspect Account A even while logged into Account B.
+  - **Relay / API mode (`⚡ 中转`)**: Toggle `⚡ 中转` (or sign out to use an API relay/proxy) so relay calls are cleanly isolated in the `中转站 / API` bucket without skewing Google subscription quota estimates; unassigned/relay calls can be transferred to any account email anytime.
+  - **Account Nicknames & Screenshot Privacy Mask (`✎ 备注` + `🙈 打码`)**: Label accounts (e.g. `Main Pro`, `Student`) and mask email addresses (`ab***@gmail.com`) in one click before sharing screenshots.
+  - **Combined mode**: Aggregates usage across all accounts and relays with a **By Account** breakdown in History.
+- **Precision Quota & Cost Algorithms (精准计费与额度算法)**:
+  - **Turn-level Orchestrator pricing**: Bills Planner turns (Neon / Carbon / Argon) and Executor turns (`gemini-flash-worker` / Hydrogen) at their true per-turn model rates instead of flat wrapper fallbacks, using completion-step timestamps for exact window boundary attribution.
+  - **Unified Desktop + `agy` CLI scanning**: Automatically includes `~/.gemini/antigravity-cli/conversations` (badged `CLI`) alongside Desktop conversations so shared account quotas aren't undercounted.
+  - **Surprise early-reset detection & marginal delta slope (`提前重置` + `增量校准`)**: Detects spontaneous global quota resets (`used_pct` drops mid-cycle) to trim stale pre-reset spend, switches to marginal delta slope (`Δspent / Δ%`) when prior off-device usage existed, and shows live burn rate (`$/h`) and exhaustion forecasts.
+- **History Search, App/CLI Filter & CSV Export**: Filter top conversations by keyword or surface (`App` / `CLI`), export breakdowns to UTF-8 CSV, and switch between **中文 / English** live.
 
 ## Installation
 

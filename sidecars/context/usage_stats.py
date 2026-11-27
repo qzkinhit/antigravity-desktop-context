@@ -23,10 +23,21 @@ from context_report import Msg, STEP_USER_INPUT, model_label, read_varint
 # Users can override or add rules via pricing.json in the sidecar data directory.
 DEFAULT_PRICING: list[dict] = [
     {"prefix": "gemini-4-carbon", "label": "Gemini 4 Carbon", "input": 4.00, "cache_read": 0.20, "cache_write": 0.0, "output": 20.00},
+    {"prefix": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)", "input": 3.00, "cache_read": 0.15, "cache_write": 0.0, "output": 15.00},
+    {"prefix": "orchestrator-neon", "label": "Orchestrator (Neon)", "input": 3.00, "cache_read": 0.15, "cache_write": 0.0, "output": 15.00},
+    {"prefix": "gemini-pro-orchestrator-argon", "label": "Orchestrator (Argon)", "input": 2.00, "cache_read": 0.10, "cache_write": 0.0, "output": 10.00},
+    {"prefix": "orchestrator-argon", "label": "Orchestrator (Argon)", "input": 2.00, "cache_read": 0.10, "cache_write": 0.0, "output": 10.00},
+    {"prefix": "gemini-pro-orchestrator", "label": "Orchestrator (Carbon)", "input": 4.00, "cache_read": 0.20, "cache_write": 0.0, "output": 20.00},
+    {"prefix": "orchestrator-carbon", "label": "Orchestrator (Carbon)", "input": 4.00, "cache_read": 0.20, "cache_write": 0.0, "output": 20.00},
+    {"prefix": "orchestrator", "label": "Orchestrator", "input": 3.00, "cache_read": 0.15, "cache_write": 0.0, "output": 15.00},
+    {"prefix": "gemini-flash-worker", "label": "Gemini 4 Hydrogen (Worker)", "input": 1.50, "cache_read": 0.075, "cache_write": 0.0, "output": 7.50},
     {"prefix": "gemini-4-neon", "label": "Gemini 4 Neon", "input": 3.00, "cache_read": 0.15, "cache_write": 0.0, "output": 15.00},
     {"prefix": "gemini-4-argon", "label": "Gemini 4 Argon", "input": 2.00, "cache_read": 0.10, "cache_write": 0.0, "output": 10.00},
     {"prefix": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "input": 1.50, "cache_read": 0.075, "cache_write": 0.0, "output": 7.50},
     {"prefix": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "input": 0.75, "cache_read": 0.0375, "cache_write": 0.0, "output": 3.75},
+    {"prefix": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite", "input": 0.10, "cache_read": 0.01, "cache_write": 0.0, "output": 0.40},
+    {"prefix": "gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash Lite", "input": 0.10, "cache_read": 0.01, "cache_write": 0.0, "output": 0.40},
+    {"prefix": "gemini-2.5-flash-lite", "label": "Gemini 2.5 Flash Lite", "input": 0.10, "cache_read": 0.01, "cache_write": 0.0, "output": 0.40},
     {"prefix": "gemini-3.1-pro", "label": "Gemini 3.1 Pro", "input": 2.00, "cache_read": 0.20, "cache_write": 0.0, "output": 12.00},
     {"prefix": "gemini-3-pro", "label": "Gemini 3 Pro", "input": 2.00, "cache_read": 0.20, "cache_write": 0.0, "output": 12.00},
     {"prefix": "gemini-2.5-pro", "label": "Gemini 2.5 Pro", "input": 1.25, "cache_read": 0.125, "cache_write": 0.0, "output": 10.00},
@@ -112,6 +123,36 @@ def matches_account_filter(ev_acc: str, account_mode: str, account_filter: str |
     return ev_acc == account_filter.strip().lower()
 
 
+def collect_db_sources(conv_dir: Path, extra_dirs: list[Path] | None = None) -> list[tuple[str, str, Path]]:
+    """Return list of (cache_key, source_tag, db_path) across primary and optional extra conversation dirs."""
+    out: list[tuple[str, str, Path]] = []
+    if conv_dir.is_dir():
+        for p in sorted(conv_dir.glob("*.db")):
+            out.append((p.name, "app", p))
+    for idx, ed in enumerate(extra_dirs or []):
+        if not ed.is_dir() or ed.resolve() == conv_dir.resolve():
+            continue
+        tag = "cli" if "cli" in ed.parent.name.lower() or "cli" in ed.name.lower() else f"ext{idx + 1}"
+        for p in sorted(ed.glob("*.db")):
+            out.append((f"{tag}:{p.name}", tag, p))
+    return out
+
+
+def set_account_alias(ledger_path: Path | None, email: str, alias: str) -> dict:
+    target = (email or "").strip().lower()
+    ledger = load_ledger(ledger_path)
+    if target:
+        accs = ledger["accounts"]
+        now = int(datetime.now().timestamp())
+        prev = accs.get(target)
+        if not isinstance(prev, dict):
+            prev = {"email": target, "name": "", "alias": "", "plan": "", "tier": "", "first_seen": now, "last_seen": now}
+            accs[target] = prev
+        prev["alias"] = (alias or "").strip()[:40]
+        save_ledger(ledger_path, ledger)
+    return summarize_ledger(ledger, target)
+
+
 def sync_ledger(
     conv_dir: Path,
     cache_path: Path | None,
@@ -121,8 +162,9 @@ def sync_ledger(
     account_plan: str = "",
     account_tier: str = "",
     now_ts: int | None = None,
+    extra_dirs: list[Path] | None = None,
 ) -> dict:
-    """Incrementally stamp newly observed (conv_id, gen_idx) events with the active account."""
+    """Incrementally stamp newly observed (conv_key, gen_idx) events with the active account."""
     now = int(now_ts if now_ts is not None else datetime.now().timestamp())
     disk_cache = load_disk_cache(cache_path)
     cached_files: dict = disk_cache["files"]
@@ -136,7 +178,7 @@ def sync_ledger(
         accs = ledger["accounts"]
         prev = accs.get(active)
         if not isinstance(prev, dict):
-            prev = {"email": active, "name": "", "plan": "", "tier": "", "first_seen": now, "last_seen": now}
+            prev = {"email": active, "name": "", "alias": "", "plan": "", "tier": "", "first_seen": now, "last_seen": now}
             accs[active] = prev
             ledger_dirty = True
         if account_name and prev.get("name") != account_name:
@@ -157,34 +199,34 @@ def sync_ledger(
         ledger["initialized_at"] = now
         ledger_dirty = True
 
-    db_files = sorted(conv_dir.glob("*.db")) if conv_dir.is_dir() else []
-    live_names = {p.name for p in db_files}
-    live_ids = {p.stem for p in db_files}
+    db_sources = collect_db_sources(conv_dir, extra_dirs)
+    live_cache_keys = {ck for ck, _, _ in db_sources}
+    live_conv_keys = {(p.stem if tag == "app" else f"{tag}:{p.stem}") for _, tag, p in db_sources}
 
-    for stale in [k for k in cached_files if k not in live_names]:
+    for stale in [k for k in cached_files if k not in live_cache_keys]:
         del cached_files[stale]
         cache_dirty = True
 
     ev_map: dict = ledger["events"]
-    for stale_k in [k for k in ev_map if k.split(":", 1)[0] not in live_ids]:
+    for stale_k in [k for k in ev_map if k.rsplit(":", 1)[0] not in live_conv_keys]:
         del ev_map[stale_k]
         ledger_dirty = True
 
-    for db_path in db_files:
+    for cache_key, tag, db_path in db_sources:
         stamp = db_stamp(db_path)
-        entry = cached_files.get(db_path.name)
+        entry = cached_files.get(cache_key)
         if entry is None or entry.get("stamp") != stamp:
             try:
                 parsed = parse_db_events(db_path)
             except (sqlite3.Error, OSError):
                 continue
-            entry = {"stamp": stamp, "title": parsed["title"], "events": parsed["events"]}
-            cached_files[db_path.name] = entry
+            entry = {"stamp": stamp, "source": tag, "title": parsed["title"], "events": parsed["events"]}
+            cached_files[cache_key] = entry
             cache_dirty = True
 
-        conv_id = db_path.stem
+        conv_key = db_path.stem if tag == "app" else f"{tag}:{db_path.stem}"
         for ev in entry.get("events") or []:
-            ekey = f"{conv_id}:{ev[0]}"
+            ekey = f"{conv_key}:{ev[0]}"
             if ekey not in ev_map:
                 if first_init:
                     ev_map[ekey] = UNASSIGNED_ACCOUNT
@@ -247,6 +289,7 @@ def summarize_ledger(ledger: dict, active_email: str = "") -> dict:
         accounts_list.append({
             "email": em,
             "name": meta.get("name") or "",
+            "alias": meta.get("alias") or "",
             "plan": meta.get("plan") or "",
             "tier": meta.get("tier") or "",
             "calls": counts.get(em, 0),
@@ -365,8 +408,15 @@ def unpack_varints(buf: bytes) -> list[int]:
     return out
 
 
+EFFORT_PAREN_RE = re.compile(
+    r"\s*\((?:low|medium|high|xhigh|max|minimal|standard|fast|thinking|orchestrator)\)\s*",
+    re.I,
+)
+
+
 def slug_from_display(display_name: str) -> str:
-    base = re.sub(r"\s*\([^)]*\)\s*", " ", display_name or "").strip().lower()
+    # Preserve planner qualifiers like "(Neon)" / "(Carbon)" / "(Argon)", strip only effort suffixes.
+    base = EFFORT_PAREN_RE.sub(" ", display_name or "").strip().lower()
     base = re.sub(r"[^a-z0-9.]+", "-", base).strip("-")
     return base
 
@@ -440,7 +490,13 @@ def parse_db_events(db_path: Path) -> dict:
             resp_model = chat.str(19)
             display_name = chat.str(21)
 
-            raw_slug = planner_slug or resp_model or slug_from_display(display_name)
+            # In Orchestrator sessions, planner_slug stays on the orchestrator wrapper while
+            # resp_model records the actual model (e.g. Neon/Carbon planner vs Hydrogen executor)
+            # that executed this specific generation turn.
+            if resp_model and ("orchestrator" in planner_slug.lower() or not planner_slug):
+                raw_slug = resp_model
+            else:
+                raw_slug = planner_slug or resp_model or slug_from_display(display_name)
             if not display_name:
                 display_name = model_label(raw_slug) if raw_slug else "Unknown Model"
 
@@ -452,7 +508,8 @@ def parse_db_events(db_path: Path) -> dict:
                         step_idxs.extend(unpack_varints(raw))
                     elif isinstance(raw, int):
                         step_idxs.append(raw)
-                for si in step_idxs:
+                # Prefer the latest step index in the generation span (completion timestamp).
+                for si in reversed(step_idxs):
                     if si in step_ts:
                         ts = step_ts[si]
                         break
@@ -535,10 +592,13 @@ def finalize_bucket(b: dict) -> dict:
     total_in = b["input_tokens"] + b["cache_read_tokens"] + b["cache_write_tokens"]
     total_tok = total_in + b["output_tokens"]
     hit_rate = (b["cache_read_tokens"] / total_in * 100.0) if total_in > 0 else 0.0
+    uncached_equiv = b["cost_usd"] + b["cache_savings_usd"]
+    savings_pct = (b["cache_savings_usd"] / uncached_equiv * 100.0) if uncached_equiv > 0 else 0.0
     out = dict(b)
     out["total_input_tokens"] = total_in
     out["total_tokens"] = total_tok
     out["cache_hit_rate"] = round(hit_rate, 2)
+    out["cache_savings_pct"] = round(savings_pct, 1)
     out["cost_usd"] = round(b["cost_usd"], 6)
     out["cache_savings_usd"] = round(b["cache_savings_usd"], 6)
     return out
@@ -900,6 +960,7 @@ def aggregate_history(
     ledger: dict | None = None,
     account_mode: str = "combined",
     account_filter: str | None = None,
+    extra_dirs: list[Path] | None = None,
 ) -> dict:
     start_ts, end_ts, start_iso, end_iso = resolve_date_range(range_name, start_str, end_str)
     disk_cache = load_disk_cache(cache_path)
@@ -912,10 +973,10 @@ def aggregate_history(
     by_day: dict[str, dict] = {}
     conv_rows: list[dict] = []
 
-    db_files = sorted(conv_dir.glob("*.db")) if conv_dir.is_dir() else []
-    live_names = {p.name for p in db_files}
+    db_sources = collect_db_sources(conv_dir, extra_dirs)
+    live_cache_keys = {ck for ck, _, _ in db_sources}
     # Prune deleted DBs from cache
-    for stale in [k for k in cached_files if k not in live_names]:
+    for stale in [k for k in cached_files if k not in live_cache_keys]:
         del cached_files[stale]
         cache_dirty = True
 
@@ -924,19 +985,20 @@ def aggregate_history(
     max_day: str | None = None
     accs_meta = (ledger.get("accounts") or {}) if isinstance(ledger, dict) else {}
 
-    for db_path in db_files:
+    for cache_key, tag, db_path in db_sources:
         stamp = db_stamp(db_path)
-        entry = cached_files.get(db_path.name)
+        entry = cached_files.get(cache_key)
         if entry is None or entry.get("stamp") != stamp:
             try:
                 parsed = parse_db_events(db_path)
             except (sqlite3.Error, OSError):
                 continue
-            entry = {"stamp": stamp, "title": parsed["title"], "events": parsed["events"]}
-            cached_files[db_path.name] = entry
+            entry = {"stamp": stamp, "source": tag, "title": parsed["title"], "events": parsed["events"]}
+            cached_files[cache_key] = entry
             cache_dirty = True
 
         conv_id = db_path.stem
+        conv_key = conv_id if tag == "app" else f"{tag}:{conv_id}"
         conv_bucket = empty_bucket()
         conv_last_ts = 0
         conv_accounts: list[str] = []
@@ -945,7 +1007,7 @@ def aggregate_history(
             gen_idx, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
             if ts < start_ts or ts >= end_ts:
                 continue
-            ev_acc = event_account(ledger, conv_id, gen_idx)
+            ev_acc = event_account(ledger, conv_key, gen_idx)
             if not matches_account_filter(ev_acc, account_mode, account_filter):
                 continue
 
@@ -965,6 +1027,7 @@ def aggregate_history(
                 ab = empty_bucket()
                 ab["account"] = ev_acc
                 ab["name"] = meta.get("name") or ""
+                ab["alias"] = meta.get("alias") or ""
                 ab["plan"] = meta.get("plan") or ""
                 by_account[ev_acc] = ab
             add_to_bucket(ab, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
@@ -1001,6 +1064,7 @@ def aggregate_history(
             active_conversations += 1
             fin = finalize_bucket(conv_bucket)
             fin["conversation_id"] = conv_id
+            fin["source"] = tag
             fin["title"] = entry.get("title") or conv_id[:8]
             fin["last_active"] = conv_last_ts
             fin["accounts"] = conv_accounts
@@ -1037,7 +1101,7 @@ def aggregate_history(
 
     fin_summary = finalize_bucket(summary)
     fin_summary["conversations"] = active_conversations
-    fin_summary["total_databases"] = len(db_files)
+    fin_summary["total_databases"] = len(db_sources)
 
     return {
         "range": range_name,
@@ -1053,38 +1117,42 @@ def aggregate_history(
     }
 
 
-def load_all_cached_events(conv_dir: Path, cache_path: Path | None) -> tuple[list[tuple[str, list]], int]:
-    """Load all (conv_id, event) pairs across all conversation DBs using the incremental disk cache."""
+def load_all_cached_events(
+    conv_dir: Path,
+    cache_path: Path | None,
+    extra_dirs: list[Path] | None = None,
+) -> tuple[list[tuple[str, list]], int]:
+    """Load all (conv_key, event) pairs across primary and extra conversation DBs using the incremental disk cache."""
     disk_cache = load_disk_cache(cache_path)
     cached_files: dict = disk_cache["files"]
     cache_dirty = False
 
-    db_files = sorted(conv_dir.glob("*.db")) if conv_dir.is_dir() else []
-    live_names = {p.name for p in db_files}
-    for stale in [k for k in cached_files if k not in live_names]:
+    db_sources = collect_db_sources(conv_dir, extra_dirs)
+    live_cache_keys = {ck for ck, _, _ in db_sources}
+    for stale in [k for k in cached_files if k not in live_cache_keys]:
         del cached_files[stale]
         cache_dirty = True
 
     all_events: list[tuple[str, list]] = []
-    for db_path in db_files:
+    for cache_key, tag, db_path in db_sources:
         stamp = db_stamp(db_path)
-        entry = cached_files.get(db_path.name)
+        entry = cached_files.get(cache_key)
         if entry is None or entry.get("stamp") != stamp:
             try:
                 parsed = parse_db_events(db_path)
             except (sqlite3.Error, OSError):
                 continue
-            entry = {"stamp": stamp, "title": parsed["title"], "events": parsed["events"]}
-            cached_files[db_path.name] = entry
+            entry = {"stamp": stamp, "source": tag, "title": parsed["title"], "events": parsed["events"]}
+            cached_files[cache_key] = entry
             cache_dirty = True
-        cid = db_path.stem
+        conv_key = db_path.stem if tag == "app" else f"{tag}:{db_path.stem}"
         for ev in entry.get("events") or []:
-            all_events.append((cid, ev))
+            all_events.append((conv_key, ev))
 
     if cache_dirty:
         save_disk_cache(cache_path, disk_cache)
 
-    return all_events, len(db_files)
+    return all_events, len(db_sources)
 
 
 def _norm_model_key(s: str) -> str:
@@ -1115,18 +1183,11 @@ def aggregate_quota_windows(
     ledger: dict | None = None,
     account_mode: str = "combined",
     account_filter: str | None = None,
+    extra_dirs: list[Path] | None = None,
 ) -> dict:
-    """Compute spent USD and estimated quota limit for 5h / 1week windows and model pools.
-
-    When `next_reset_ts` is provided, derives `last_reset_ts = next_reset_ts - duration_sec`
-    and aggregates matching local usage in `[last_reset_ts, now_ts]`.
-    When `model_prefixes` is provided, restricts aggregation to events matching those prefixes.
-    When `used_pct` (> 0) is also available, estimates:
-      est_total_usd = spent_usd / (used_pct / 100)
-      est_remaining_usd = max(0, est_total_usd - spent_usd)
-    """
+    """Compute spent USD and estimated quota limit for 5h / 1week windows and model pools."""
     now = int(now_ts if now_ts is not None else datetime.now().timestamp())
-    all_events, total_dbs = load_all_cached_events(conv_dir, cache_path)
+    all_events, total_dbs = load_all_cached_events(conv_dir, cache_path, extra_dirs=extra_dirs)
 
     results: dict[str, dict] = {}
     for spec in windows_spec:
@@ -1134,6 +1195,12 @@ def aggregate_quota_windows(
         duration = max(60, int(spec.get("duration_sec") or (18000 if wid == "5h" else 604800)))
         raw_next = spec.get("next_reset_ts")
         next_reset = int(raw_next) if raw_next is not None and int(raw_next) > 0 else None
+        raw_min_start = spec.get("min_start_ts")
+        min_start_ts = int(raw_min_start) if raw_min_start is not None and int(raw_min_start) > 0 else None
+        raw_base_ts = spec.get("baseline_ts")
+        baseline_ts = int(raw_base_ts) if raw_base_ts is not None and int(raw_base_ts) > 0 else None
+        raw_base_pct = spec.get("baseline_pct")
+        baseline_pct = float(raw_base_pct) if raw_base_pct is not None else None
         source = str(spec.get("source") or "rolling")
         raw_prefixes = spec.get("model_prefixes")
         norm_prefixes = [_norm_model_key(p) for p in raw_prefixes if p] if isinstance(raw_prefixes, list) else []
@@ -1154,6 +1221,11 @@ def aggregate_quota_windows(
             anchored = False
             remaining_sec = None
 
+        early_reset = False
+        if min_start_ts is not None and min_start_ts > last_reset and min_start_ts <= now:
+            last_reset = min_start_ts
+            early_reset = True
+
         raw_used = spec.get("used_pct")
         used_pct = None
         if raw_used is not None:
@@ -1163,6 +1235,10 @@ def aggregate_quota_windows(
                 used_pct = None
 
         bucket = empty_bucket()
+        post_base_cost = 0.0
+        pre_base_cost = 0.0
+        first_ev_ts = 0
+        last_ev_ts = 0
         by_model: dict[str, dict] = {}
 
         for cid, ev in all_events:
@@ -1179,6 +1255,15 @@ def aggregate_quota_windows(
             pricing = resolve_pricing(slug, rules)
             cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
             add_to_bucket(bucket, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
+            if first_ev_ts == 0 or ts < first_ev_ts:
+                first_ev_ts = ts
+            if ts > last_ev_ts:
+                last_ev_ts = ts
+            if baseline_ts is not None and baseline_ts >= last_reset:
+                if ts >= baseline_ts:
+                    post_base_cost += cost
+                else:
+                    pre_base_cost += cost
 
             mkey = disp or slug or "Unknown Model"
             mb = by_model.get(mkey)
@@ -1193,13 +1278,41 @@ def aggregate_quota_windows(
         spent_usd = fin["cost_usd"]
         est_total_usd = None
         est_remaining_usd = None
+        est_method = "window"
         low_confidence = False
         if used_pct is not None and used_pct > 0 and spent_usd > 0:
-            est_total_usd = round(spent_usd / (used_pct / 100.0), 4)
-            est_remaining_usd = round(max(0.0, est_total_usd - spent_usd), 4)
-            low_confidence = used_pct < 5.0
+            # If the account already had >=2% usage before any local DB activity in this window,
+            # use marginal delta slope (post_base_cost / delta_pct) so off-device usage doesn't skew est_total_usd.
+            if (
+                baseline_ts is not None
+                and baseline_pct is not None
+                and baseline_pct >= 2.0
+                and pre_base_cost < 0.01
+                and (used_pct - baseline_pct) >= 2.0
+                and post_base_cost > 0
+            ):
+                delta_pct = used_pct - baseline_pct
+                est_total_usd = round(post_base_cost / (delta_pct / 100.0), 4)
+                est_remaining_usd = round(max(0.0, est_total_usd * (1.0 - used_pct / 100.0)), 4)
+                est_method = "delta"
+                low_confidence = delta_pct < 5.0
+            else:
+                est_total_usd = round(spent_usd / (used_pct / 100.0), 4)
+                est_remaining_usd = round(max(0.0, est_total_usd - spent_usd), 4)
+                low_confidence = used_pct < 5.0
 
-        elapsed_pct = round(min(100.0, max(0.0, (now - last_reset) / duration * 100.0)), 1)
+        effective_span = max(1, (next_reset - last_reset) if next_reset is not None else duration)
+        elapsed_sec = max(0, now - last_reset)
+        elapsed_pct = round(min(100.0, max(0.0, elapsed_sec / effective_span * 100.0)), 1)
+        burn_usd_per_hour = round(spent_usd / max(elapsed_sec / 3600.0, 0.1), 4) if spent_usd > 0 and elapsed_sec >= 60 else 0.0
+        est_exhaust_sec = None
+        if anchored and used_pct is not None and used_pct >= 1.0 and elapsed_sec >= 120 and used_pct < 100.0:
+            pct_per_sec = used_pct / elapsed_sec
+            if pct_per_sec > 0:
+                sec_left = int(round((100.0 - used_pct) / pct_per_sec))
+                if remaining_sec is not None and sec_left < remaining_sec:
+                    est_exhaust_sec = max(0, sec_left)
+
         models_list = [finalize_bucket(b) for b in by_model.values()]
         models_list.sort(key=lambda x: x["cost_usd"], reverse=True)
 
@@ -1208,10 +1321,14 @@ def aggregate_quota_windows(
             "duration_sec": duration,
             "source": source,
             "anchored": anchored,
+            "early_reset": early_reset,
+            "est_method": est_method,
             "last_reset_ts": last_reset,
             "next_reset_ts": next_reset,
             "remaining_sec": remaining_sec,
             "elapsed_pct": elapsed_pct,
+            "burn_usd_per_hour": burn_usd_per_hour,
+            "est_exhaust_sec": est_exhaust_sec,
             "used_pct": round(used_pct, 2) if used_pct is not None else None,
             "remaining_pct": round(100.0 - used_pct, 2) if used_pct is not None else None,
             "spent_usd": spent_usd,
@@ -1237,11 +1354,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity usage, token metering, cache hit & USD cost analytics.")
     parser.add_argument(
         "--mode",
-        choices=("session", "history", "pricing", "quota", "sync-ledger", "claim-unassigned"),
+        choices=("session", "history", "pricing", "quota", "sync-ledger", "claim-unassigned", "set-alias"),
         required=True,
     )
     parser.add_argument("--db", help="Conversation .db path (for session mode)")
     parser.add_argument("--conversations-dir", help="Directory containing conversation .db files (for history/quota mode)")
+    parser.add_argument("--extra-conversations-dir", action="append", default=[], help="Additional conversation .db directories (e.g. agy CLI)")
     parser.add_argument("--range", default="7d", help="today | 7d | 30d | all | custom")
     parser.add_argument("--start", default=None, help="Custom start date YYYY-MM-DD")
     parser.add_argument("--end", default=None, help="Custom end date YYYY-MM-DD")
@@ -1251,8 +1369,9 @@ def main() -> None:
     parser.add_argument("--ledger-file", default=None, help="Path to account attribution ledger JSON")
     parser.add_argument("--account-mode", default="combined", choices=("combined", "account"))
     parser.add_argument("--account-filter", default=None, help="Target account email or __unassigned__ or all")
-    parser.add_argument("--account-email", default="", help="Currently active account email (for sync/claim)")
+    parser.add_argument("--account-email", default="", help="Currently active account email (for sync/claim/alias)")
     parser.add_argument("--account-name", default="", help="Currently active account display name")
+    parser.add_argument("--account-alias", default="", help="User-defined nickname for an account")
     parser.add_argument("--account-plan", default="", help="Currently active account plan name")
     parser.add_argument("--account-tier", default="", help="Currently active account tier name")
     args = parser.parse_args()
@@ -1260,6 +1379,7 @@ def main() -> None:
     rules = load_pricing(args.pricing_file)
     ledger_path = Path(args.ledger_file).expanduser() if args.ledger_file else None
     conv_dir = Path(args.conversations_dir).expanduser() if args.conversations_dir else (Path.home() / ".gemini" / "antigravity" / "conversations")
+    extra_dirs = [Path(p).expanduser() for p in (args.extra_conversations_dir or []) if p]
     cache_path = Path(args.cache_file).expanduser() if args.cache_file else None
 
     if args.mode == "pricing":
@@ -1275,12 +1395,18 @@ def main() -> None:
             account_name=args.account_name,
             account_plan=args.account_plan,
             account_tier=args.account_tier,
+            extra_dirs=extra_dirs,
         )
         print(json.dumps(result))
         return
 
     if args.mode == "claim-unassigned":
         result = claim_unassigned(ledger_path, args.account_email)
+        print(json.dumps(result))
+        return
+
+    if args.mode == "set-alias":
+        result = set_account_alias(ledger_path, args.account_email, args.account_alias)
         print(json.dumps(result))
         return
 
@@ -1319,6 +1445,7 @@ def main() -> None:
             ledger=ledger,
             account_mode=args.account_mode,
             account_filter=args.account_filter,
+            extra_dirs=extra_dirs,
         )
         print(json.dumps(result))
         return
@@ -1333,6 +1460,7 @@ def main() -> None:
         ledger=ledger,
         account_mode=args.account_mode,
         account_filter=args.account_filter,
+        extra_dirs=extra_dirs,
     )
     print(json.dumps(result))
 
