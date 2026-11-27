@@ -296,9 +296,9 @@ class ReportTest(unittest.TestCase):
                            model="gemini-4-neon-high", display_name="")
         r = self.report()
         self.assertEqual(r["model"], "Gemini 4 Neon (High)")
-        self.assertEqual(r["limit_tokens"], 512_000)
+        self.assertEqual(r["limit_tokens"], 1_048_576)
         self.assertEqual(r["request_budget_tokens"], 512_000)
-        self.assertIn("Gemini 4 Neon (High) · 300/512.0k tokens", self.run_report())
+        self.assertIn("Gemini 4 Neon (High) · 300/1.0M tokens", self.run_report())
 
     def test_model_catalog_overrides_when_no_request_budget(self):
         self.basic_steps()
@@ -356,7 +356,7 @@ class FormatTest(unittest.TestCase):
 
     def test_native_windows(self):
         for slug, tokens in {"claude-sonnet-5-5-low": 1_000_000, "claude-opus-4-6-thinking": 250_000,
-                             "gpt-oss-120b-medium": 131_072, "gemini-4-neon-high": 512_000}.items():
+                             "gpt-oss-120b-medium": 131_072, "gemini-4-neon-high": 1_048_576}.items():
             gen = context_report.Msg(f(3, f(28, slug)))
             self.assertEqual(context_report.context_limit(gen), tokens)
 

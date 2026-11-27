@@ -693,7 +693,7 @@ NATIVE_CONTEXT_WINDOWS = [
     ("claude-sonnet-4-6", 250_000),
     ("claude-", 1_000_000),
     ("gpt-oss-", 131_072),
-    ("gemini-", 512_000),
+    ("gemini-", 1_048_576),
 ]
 
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
@@ -791,12 +791,12 @@ def main():
     native_max = context_limit(gen)
     if args.limit > 0:
         limit = args.limit
-    elif budget > 0:
-        limit = budget
-    elif native_max > 0:
-        limit = min(catalog_max, native_max) if catalog_max > 0 else native_max
-    else:
+    elif catalog_max > 0:
         limit = catalog_max
+    elif native_max > 0:
+        limit = native_max
+    else:
+        limit = budget
     st = collect_stats(steps, gen, limit)
     model = catalog_entry.get("displayName") or model_name(gen)
     system_files = detect_system_files(os.path.expanduser("~"), args.workspace, args.app_dir)

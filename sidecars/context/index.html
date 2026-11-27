@@ -1317,11 +1317,16 @@
     const r = report;
     const limit = r.limit_tokens;
     const nativeLim = Number(r.native_limit_tokens || 0);
-    const subLimNote = (limit && nativeLim > limit)
-      ? `<div class="dim num" style="font-size:11px;margin:-6px 0 8px">${esc(t.ctxSubLimit(fmtTok(limit), fmtTok(nativeLim)))}</div>`
-      : '';
-    const compactWarn = (limit && r.used_pct >= 80)
-      ? `<div class="warn-banner">${esc(t.ctxCompactWarn(r.used_pct.toFixed(1)))}</div>`
+    const reqBudget = Number(r.request_budget_tokens || 0);
+    const compactLim = (reqBudget > 0 && limit && reqBudget < limit) ? reqBudget : limit;
+    const compactPct = compactLim ? (r.used_tokens / compactLim) * 100 : 0;
+    const subLimNote = (limit && reqBudget > 0 && reqBudget < limit)
+      ? `<div class="dim num" style="font-size:11px;margin:-6px 0 8px">${esc(t.ctxSubLimit(fmtTok(reqBudget), fmtTok(nativeLim || limit)))}</div>`
+      : (limit && nativeLim > limit)
+        ? `<div class="dim num" style="font-size:11px;margin:-6px 0 8px">${esc(t.ctxSubLimit(fmtTok(limit), fmtTok(nativeLim)))}</div>`
+        : '';
+    const compactWarn = (compactLim && compactPct >= 80)
+      ? `<div class="warn-banner">${esc(t.ctxCompactWarn(Math.min(100, compactPct).toFixed(1)))}</div>`
       : '';
     const timeStr = new Date(r.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     return `
