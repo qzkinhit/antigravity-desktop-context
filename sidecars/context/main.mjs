@@ -24,8 +24,12 @@ const CATALOG_PATH = join(DATA_DIR, 'model-catalog.json');
 const PRICING_PATH = join(DATA_DIR, 'pricing.json');
 const USAGE_CACHE_PATH = join(DATA_DIR, 'usage-cache.json');
 const QUOTA_CONFIG_PATH = join(DATA_DIR, 'quota-config.json');
+const LEDGER_PATH = join(DATA_DIR, 'account-ledger.json');
+const SNAPSHOTS_PATH = join(DATA_DIR, 'account-snapshots.json');
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 const QUOTA_TTL_MS = 30 * 1000;
+const LEDGER_SYNC_TTL_MS = 8 * 1000;
+const LEDGER_BG_INTERVAL_MS = 15 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -169,9 +173,96 @@ async function report(conversationId, workspaceUri) {
   return result;
 }
 
-const sessionUsageCache = new Map(); // conversationId -> { key, fetchedAt, data }
+const sessionUsageCache = new Map(); // cacheKey -> { key, fetchedAt, data }
 
-async function sessionUsage(conversationId) {
+let ledgerLock = Promise.resolve();
+let lastLedgerSyncAt = 0;
+let lastLedgerSummary = null;
+
+function withLedgerLock(fn) {
+  const next = ledgerLock.then(fn, fn);
+  ledgerLock = next.then(() => {}, () => {});
+  return next;
+}
+
+function readSnapshots() {
+  if (!existsSync(SNAPSHOTS_PATH)) return {};
+  try {
+    const raw = JSON.parse(readFileSync(SNAPSHOTS_PATH, 'utf8'));
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeAccountSnapshot(email, snap) {
+  if (!email) return;
+  try {
+    const all = readSnapshots();
+    all[email] = snap;
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(SNAPSHOTS_PATH, JSON.stringify(all, null, 2));
+  } catch { /* ignore */ }
+}
+
+async function syncAccountLedger(force = false) {
+  return withLedgerLock(async () => {
+    const live = await fetchLiveQuota(force);
+    const activeEmail = live.account?.email || '';
+    const changedAccount = Boolean(lastLedgerSummary && activeEmail && lastLedgerSummary.active_account !== activeEmail);
+    if (!force && !changedAccount && lastLedgerSummary && Date.now() - lastLedgerSyncAt < LEDGER_SYNC_TTL_MS && existsSync(LEDGER_PATH)) {
+      return { live, ledger: lastLedgerSummary };
+    }
+    const { cmd, pre } = await findPython();
+    const args = [
+      ...pre,
+      USAGE_SCRIPT,
+      '--mode', 'sync-ledger',
+      '--conversations-dir', CONVERSATIONS,
+      '--cache-file', USAGE_CACHE_PATH,
+      '--ledger-file', LEDGER_PATH,
+      '--account-email', activeEmail,
+      '--account-name', live.account?.name || '',
+      '--account-plan', live.plan || '',
+      '--account-tier', live.account?.tier || '',
+    ];
+    const out = await run(cmd, args, 30000);
+    lastLedgerSummary = JSON.parse(out);
+    lastLedgerSyncAt = Date.now();
+    return { live, ledger: lastLedgerSummary };
+  });
+}
+
+async function claimUnassignedEvents(targetEmail = '') {
+  return withLedgerLock(async () => {
+    const live = await fetchLiveQuota(false);
+    const target = (targetEmail || live.account?.email || '').trim().toLowerCase();
+    if (!target) throw new Error('No active account email detected.');
+    const { cmd, pre } = await findPython();
+    const args = [
+      ...pre,
+      USAGE_SCRIPT,
+      '--mode', 'claim-unassigned',
+      '--ledger-file', LEDGER_PATH,
+      '--account-email', target,
+    ];
+    const out = await run(cmd, args, 15000);
+    lastLedgerSummary = JSON.parse(out);
+    lastLedgerSyncAt = Date.now();
+    sessionUsageCache.clear();
+    return lastLedgerSummary;
+  });
+}
+
+function resolveAccountScope(accountMode, requestedAccount, activeEmail) {
+  const mode = accountMode === 'account' ? 'account' : 'combined';
+  const req = String(requestedAccount || '').trim().toLowerCase();
+  const active = String(activeEmail || '').trim().toLowerCase();
+  const target = mode === 'account' ? (req && req !== 'all' ? req : (active || 'all')) : 'all';
+  return { mode, target, active };
+}
+
+async function sessionUsage(conversationId, accountMode = 'combined', requestedAccount = '') {
   if (!UUID.test(conversationId || '')) {
     return { error: 'no-conversation' };
   }
@@ -179,26 +270,44 @@ async function sessionUsage(conversationId) {
   if (!existsSync(db)) {
     return { error: 'no-database' };
   }
-  const key = [fileStamp(db), fileStamp(`${db}-wal`), fileStamp(PRICING_PATH)].join('|');
-  const cached = sessionUsageCache.get(conversationId);
+  const { live, ledger } = await syncAccountLedger(false);
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, live.account?.email || '');
+  const cacheSlot = `${conversationId}|${mode}|${target}`;
+  const key = [fileStamp(db), fileStamp(`${db}-wal`), fileStamp(PRICING_PATH), fileStamp(LEDGER_PATH)].join('|');
+  const cached = sessionUsageCache.get(cacheSlot);
   if (cached && cached.key === key) {
     const isSwarm = Boolean(cached.data?.swarm);
     if (!isSwarm || Date.now() - (cached.fetchedAt || 0) < 15000) {
-      return cached.data;
+      return { ...cached.data, accounts_summary: ledger };
     }
   }
 
   const { cmd, pre } = await findPython();
-  const args = [...pre, USAGE_SCRIPT, '--mode', 'session', '--db', db];
+  const args = [
+    ...pre,
+    USAGE_SCRIPT,
+    '--mode', 'session',
+    '--db', db,
+    '--ledger-file', LEDGER_PATH,
+    '--account-mode', mode,
+    '--account-filter', target,
+  ];
   if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
   const out = await run(cmd, args);
-  const result = { ...JSON.parse(out), updatedAt: new Date().toISOString() };
-  sessionUsageCache.set(conversationId, { key, fetchedAt: Date.now(), data: result });
+  const result = {
+    ...JSON.parse(out),
+    active_account: active,
+    accounts_summary: ledger,
+    updatedAt: new Date().toISOString(),
+  };
+  sessionUsageCache.set(cacheSlot, { key, fetchedAt: Date.now(), data: result });
   return result;
 }
 
-async function historyUsage(range, start, end) {
+async function historyUsage(range, start, end, accountMode = 'combined', requestedAccount = '') {
   const validRange = ['today', '7d', '30d', 'all', 'custom'].includes(range) ? range : '7d';
+  const { live, ledger } = await syncAccountLedger(false);
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, live.account?.email || '');
   const { cmd, pre } = await findPython();
   const args = [
     ...pre,
@@ -207,6 +316,9 @@ async function historyUsage(range, start, end) {
     '--conversations-dir', CONVERSATIONS,
     '--range', validRange,
     '--cache-file', USAGE_CACHE_PATH,
+    '--ledger-file', LEDGER_PATH,
+    '--account-mode', mode,
+    '--account-filter', target,
   ];
   if (validRange === 'custom') {
     if (ISO_DATE.test(start || '')) args.push('--start', start);
@@ -214,7 +326,12 @@ async function historyUsage(range, start, end) {
   }
   if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
   const out = await run(cmd, args, 30000);
-  return { ...JSON.parse(out), updatedAt: new Date().toISOString() };
+  return {
+    ...JSON.parse(out),
+    active_account: active,
+    accounts_summary: ledger,
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 async function getPricing() {
@@ -462,12 +579,18 @@ async function fetchLiveQuota(force = false) {
   };
 
   let planName = '';
+  let accountEmail = '';
+  let accountName = '';
+  let accountTier = '';
   const us = userStatusResp?.userStatus || userStatusResp?.response?.userStatus || userStatusResp;
   if (us && typeof us === 'object') {
     planName = us.planStatus?.planInfo?.planName
       || us.userTier?.name
       || us.planInfo?.planName
       || '';
+    accountEmail = String(us.email || '').trim().toLowerCase();
+    accountName = String(us.name || '').trim();
+    accountTier = String(us.userTier?.name || '').trim();
     const configs = us.cascadeModelConfigData?.clientModelConfigs || [];
     for (const c of configs) {
       const label = c.label || c.displayName || '';
@@ -507,13 +630,31 @@ async function fetchLiveQuota(force = false) {
     return cands[0];
   };
 
+  const detectedWeekly = pickAccountWeekly();
   const result = {
     available: items.length > 0,
     plan: planName,
+    account: {
+      email: accountEmail,
+      name: accountName,
+      plan: planName,
+      tier: accountTier,
+    },
     group_signals: groupSignals,
-    detected_weekly: pickAccountWeekly(),
+    detected_weekly: detectedWeekly,
     models: modelItems.slice(0, 40),
   };
+  if (accountEmail && items.length > 0) {
+    writeAccountSnapshot(accountEmail, {
+      email: accountEmail,
+      name: accountName,
+      plan: planName,
+      tier: accountTier,
+      group_signals: groupSignals,
+      detected_weekly: detectedWeekly,
+      saved_at: nowSec,
+    });
+  }
   liveQuotaCache = { fetchedAt: Date.now(), data: result };
   return result;
 }
@@ -526,28 +667,87 @@ function normalizeQuotaWid(raw) {
   return VALID_QUOTA_IDS.includes(w) ? w : 'gemini-5h';
 }
 
-function readQuotaConfig() {
-  if (!existsSync(QUOTA_CONFIG_PATH)) return {};
+function migrateScopeBucket(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const out = { ...raw };
+  if (out['5h'] && !out['gemini-5h']) out['gemini-5h'] = out['5h'];
+  if (out['1w'] && !out['gemini-1w']) out['gemini-1w'] = out['1w'];
+  return out;
+}
+
+function readQuotaConfigStore() {
+  if (!existsSync(QUOTA_CONFIG_PATH)) return { by_scope: {} };
   try {
     const raw = JSON.parse(readFileSync(QUOTA_CONFIG_PATH, 'utf8'));
-    if (!raw || typeof raw !== 'object') return {};
-    // Migrate legacy '5h' / '1w' keys to 'gemini-5h' / 'gemini-1w' in memory
-    const out = { ...raw };
-    if (out['5h'] && !out['gemini-5h']) out['gemini-5h'] = out['5h'];
-    if (out['1w'] && !out['gemini-1w']) out['gemini-1w'] = out['1w'];
-    return out;
+    if (!raw || typeof raw !== 'object') return { by_scope: {} };
+    if (raw.by_scope && typeof raw.by_scope === 'object') {
+      const norm = {};
+      for (const [k, v] of Object.entries(raw.by_scope)) {
+        norm[k] = migrateScopeBucket(v);
+      }
+      return { by_scope: norm };
+    }
+    return { by_scope: { combined: migrateScopeBucket(raw) } };
   } catch {
-    return {};
+    return { by_scope: {} };
   }
 }
 
-async function getQuota(forceLive = false) {
-  const live = await fetchLiveQuota(forceLive);
-  const cfg = readQuotaConfig();
-  const gs = live.group_signals || {
+function readQuotaConfig(scopeKey = 'combined') {
+  const store = readQuotaConfigStore();
+  return store.by_scope[scopeKey] || {};
+}
+
+async function getQuota(forceLive = false, accountMode = 'combined', requestedAccount = '') {
+  const { live, ledger } = await syncAccountLedger(forceLive);
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, live.account?.email || '');
+  const scopeKey = mode === 'account' ? target : 'combined';
+  const cfg = readQuotaConfig(scopeKey);
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const isActiveView = mode === 'combined' || !active || target === active;
+  let signalPlan = live.plan;
+  let signalAvailable = live.available;
+  let signalSource = 'live';
+  let snapshotSavedAt = null;
+  let gs = live.group_signals || {
     gemini: { families: [], live5h: null },
     claude: { families: [], live5h: null },
   };
+  let detectedWeekly = live.detected_weekly || null;
+
+  if (!isActiveView) {
+    const snap = readSnapshots()[target] || null;
+    signalSource = 'snapshot';
+    if (snap) {
+      signalPlan = snap.plan || '';
+      snapshotSavedAt = snap.saved_at || null;
+      signalAvailable = true;
+      const stripExpired = (item) => {
+        if (!item) return null;
+        if (item.next_reset_ts && item.next_reset_ts <= nowSec) {
+          return { ...item, used_pct: null, remaining_pct: null };
+        }
+        return item;
+      };
+      gs = {
+        gemini: {
+          families: snap.group_signals?.gemini?.families || [],
+          live5h: stripExpired(snap.group_signals?.gemini?.live5h || null),
+        },
+        claude: {
+          families: snap.group_signals?.claude?.families || [],
+          live5h: stripExpired(snap.group_signals?.claude?.live5h || null),
+        },
+      };
+      detectedWeekly = stripExpired(snap.detected_weekly || null);
+    } else {
+      signalPlan = '';
+      signalAvailable = false;
+      gs = { gemini: { families: [], live5h: null }, claude: { families: [], live5h: null } };
+      detectedWeekly = null;
+    }
+  }
 
   const buildSpec = (id, durationSec, det, filter) => {
     const man = cfg[id];
@@ -567,7 +767,7 @@ async function getQuota(forceLive = false) {
         duration_sec: durationSec,
         next_reset_ts: det.next_reset_ts,
         used_pct: det.used_pct,
-        source: 'live',
+        source: signalSource,
         ...filter,
       };
     }
@@ -579,7 +779,7 @@ async function getQuota(forceLive = false) {
 
   const specs = [
     buildSpec('gemini-5h', 18000, gs.gemini?.live5h || null, geminiFilter),
-    buildSpec('gemini-1w', 604800, live.detected_weekly || null, geminiFilter),
+    buildSpec('gemini-1w', 604800, detectedWeekly, geminiFilter),
     buildSpec('claude-5h', 18000, gs.claude?.live5h || null, claudeFilter),
     buildSpec('claude-1w', 604800, null, claudeFilter),
   ];
@@ -591,6 +791,9 @@ async function getQuota(forceLive = false) {
     '--mode', 'quota',
     '--conversations-dir', CONVERSATIONS,
     '--cache-file', USAGE_CACHE_PATH,
+    '--ledger-file', LEDGER_PATH,
+    '--account-mode', mode,
+    '--account-filter', target,
     '--windows-json', JSON.stringify(specs),
   ];
   if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
@@ -616,25 +819,38 @@ async function getQuota(forceLive = false) {
   return {
     now_ts: parsed.now_ts,
     total_databases: parsed.total_databases,
+    account_mode: mode,
+    account_filter: target,
+    active_account: active,
+    is_active_account: isActiveView,
+    snapshot_saved_at: snapshotSavedAt,
+    accounts_summary: ledger,
     windows: {
       '5h': wins['gemini-5h'] || null,
       '1w': wins['gemini-1w'] || null,
     },
     groups,
-    plan: live.plan,
-    live_available: live.available,
+    plan: signalPlan,
+    live_available: signalAvailable,
     config: cfg,
     updatedAt: new Date().toISOString(),
   };
 }
 
-async function saveQuotaConfig(body) {
+async function saveQuotaConfig(body, accountMode = 'combined', requestedAccount = '') {
   const payload = typeof body === 'string' ? JSON.parse(body) : (body || {});
+  const { live } = await syncAccountLedger(false);
+  const { mode, target } = resolveAccountScope(accountMode, requestedAccount, live.account?.email || '');
+  const scopeKey = mode === 'account' ? target : 'combined';
+
+  const store = readQuotaConfigStore();
   if (payload.reset) {
-    if (existsSync(QUOTA_CONFIG_PATH)) unlinkSync(QUOTA_CONFIG_PATH);
-    return getQuota(true);
+    delete store.by_scope[scopeKey];
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(QUOTA_CONFIG_PATH, JSON.stringify(store, null, 2));
+    return getQuota(true, mode, target);
   }
-  const current = readQuotaConfig();
+  const current = { ...(store.by_scope[scopeKey] || {}) };
   for (const [rawWid, entry] of Object.entries(payload)) {
     const wid = normalizeQuotaWid(rawWid);
     if (!VALID_QUOTA_IDS.includes(wid)) continue;
@@ -653,9 +869,10 @@ async function saveQuotaConfig(body) {
       };
     }
   }
+  store.by_scope[scopeKey] = current;
   mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(QUOTA_CONFIG_PATH, JSON.stringify(current, null, 2));
-  return getQuota(false);
+  writeFileSync(QUOTA_CONFIG_PATH, JSON.stringify(store, null, 2));
+  return getQuota(false, mode, target);
 }
 
 app.page('/', () => new Response(readFileSync(join(HERE, 'index.html'), 'utf8'), { contentType: 'text/html' }));
@@ -668,9 +885,27 @@ app.api('/api/report', async (data) => {
   }
 }, 'GET');
 
+app.api('/api/accounts', async (data) => {
+  try {
+    const { ledger } = await syncAccountLedger(data.force === '1' || data.force === 'true');
+    return { ...ledger, updatedAt: new Date().toISOString() };
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
+app.api('/api/accounts/claim', async (data) => {
+  try {
+    const summary = await claimUnassignedEvents(data.email || '');
+    return { ...summary, updatedAt: new Date().toISOString() };
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
 app.api('/api/usage/session', async (data) => {
   try {
-    return await sessionUsage(data.conversationId);
+    return await sessionUsage(data.conversationId, data.accountMode, data.account);
   } catch (err) {
     return { error: 'failed', message: err.message };
   }
@@ -678,7 +913,7 @@ app.api('/api/usage/session', async (data) => {
 
 app.api('/api/usage/history', async (data) => {
   try {
-    return await historyUsage(data.range, data.start, data.end);
+    return await historyUsage(data.range, data.start, data.end, data.accountMode, data.account);
   } catch (err) {
     return { error: 'failed', message: err.message };
   }
@@ -711,7 +946,7 @@ app.api('/api/pricing/reset', async () => {
 
 app.api('/api/quota', async (data) => {
   try {
-    return await getQuota(data.force === '1' || data.force === 'true');
+    return await getQuota(data.force === '1' || data.force === 'true', data.accountMode, data.account);
   } catch (err) {
     return { error: 'failed', message: err.message };
   }
@@ -725,7 +960,7 @@ app.api('/api/quota/save', async (data) => {
         used_pct: data.used_pct,
         next_reset_ts: data.next_reset_ts ? Number(data.next_reset_ts) : null,
       },
-    });
+    }, data.accountMode, data.account);
   } catch (err) {
     return { error: 'failed', message: err.message };
   }
@@ -734,7 +969,7 @@ app.api('/api/quota/save', async (data) => {
 app.api('/api/quota/clear', async (data) => {
   try {
     const wid = normalizeQuotaWid(data.wid);
-    return await saveQuotaConfig({ [wid]: { clear: true } });
+    return await saveQuotaConfig({ [wid]: { clear: true } }, data.accountMode, data.account);
   } catch (err) {
     return { error: 'failed', message: err.message };
   }
@@ -742,3 +977,5 @@ app.api('/api/quota/clear', async (data) => {
 
 app.run();
 refreshCatalog();
+syncAccountLedger(false).catch(() => {});
+setInterval(() => { syncAccountLedger(false).catch(() => {}); }, LEDGER_BG_INTERVAL_MS);

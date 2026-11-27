@@ -48,6 +48,221 @@ DEFAULT_PRICING: list[dict] = [
 ]
 
 CACHE_SCHEMA_VERSION = 1
+LEDGER_SCHEMA_VERSION = 1
+UNASSIGNED_ACCOUNT = "__unassigned__"
+
+
+# --- account ledger ----------------------------------------------------------
+
+
+def norm_account(email: str | None) -> str:
+    s = (email or "").strip().lower()
+    return s if s else UNASSIGNED_ACCOUNT
+
+
+def load_ledger(ledger_path: Path | None) -> dict:
+    empty = {
+        "version": LEDGER_SCHEMA_VERSION,
+        "initialized_at": 0,
+        "accounts": {},
+        "events": {},
+        "snapshots": {},
+    }
+    if not ledger_path or not ledger_path.is_file():
+        return empty
+    try:
+        data = json.loads(ledger_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version") == LEDGER_SCHEMA_VERSION:
+            data.setdefault("initialized_at", 0)
+            data.setdefault("accounts", {})
+            data.setdefault("events", {})
+            data.setdefault("snapshots", {})
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return empty
+
+
+def save_ledger(ledger_path: Path | None, ledger: dict) -> None:
+    if not ledger_path:
+        return
+    try:
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(str(ledger_path) + ".tmp")
+        tmp.write_text(json.dumps(ledger, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, ledger_path)
+    except OSError:
+        pass
+
+
+def event_account(ledger: dict | None, conv_id: str, gen_idx: int) -> str:
+    if not ledger:
+        return UNASSIGNED_ACCOUNT
+    events_map = ledger.get("events")
+    if not isinstance(events_map, dict):
+        return UNASSIGNED_ACCOUNT
+    return events_map.get(f"{conv_id}:{gen_idx}") or UNASSIGNED_ACCOUNT
+
+
+def matches_account_filter(ev_acc: str, account_mode: str, account_filter: str | None) -> bool:
+    if account_mode != "account":
+        return True
+    if not account_filter or account_filter == "all":
+        return True
+    return ev_acc == account_filter.strip().lower()
+
+
+def sync_ledger(
+    conv_dir: Path,
+    cache_path: Path | None,
+    ledger_path: Path | None,
+    account_email: str | None = None,
+    account_name: str = "",
+    account_plan: str = "",
+    account_tier: str = "",
+    now_ts: int | None = None,
+) -> dict:
+    """Incrementally stamp newly observed (conv_id, gen_idx) events with the active account."""
+    now = int(now_ts if now_ts is not None else datetime.now().timestamp())
+    disk_cache = load_disk_cache(cache_path)
+    cached_files: dict = disk_cache["files"]
+    cache_dirty = False
+
+    ledger = load_ledger(ledger_path)
+    ledger_dirty = False
+
+    active = (account_email or "").strip().lower()
+    if active:
+        accs = ledger["accounts"]
+        prev = accs.get(active)
+        if not isinstance(prev, dict):
+            prev = {"email": active, "name": "", "plan": "", "tier": "", "first_seen": now, "last_seen": now}
+            accs[active] = prev
+            ledger_dirty = True
+        if account_name and prev.get("name") != account_name:
+            prev["name"] = account_name
+            ledger_dirty = True
+        if account_plan and prev.get("plan") != account_plan:
+            prev["plan"] = account_plan
+            ledger_dirty = True
+        if account_tier and prev.get("tier") != account_tier:
+            prev["tier"] = account_tier
+            ledger_dirty = True
+        if now - int(prev.get("last_seen") or 0) >= 30:
+            prev["last_seen"] = now
+            ledger_dirty = True
+
+    first_init = int(ledger.get("initialized_at") or 0) == 0
+    if first_init:
+        ledger["initialized_at"] = now
+        ledger_dirty = True
+
+    db_files = sorted(conv_dir.glob("*.db")) if conv_dir.is_dir() else []
+    live_names = {p.name for p in db_files}
+    live_ids = {p.stem for p in db_files}
+
+    for stale in [k for k in cached_files if k not in live_names]:
+        del cached_files[stale]
+        cache_dirty = True
+
+    ev_map: dict = ledger["events"]
+    for stale_k in [k for k in ev_map if k.split(":", 1)[0] not in live_ids]:
+        del ev_map[stale_k]
+        ledger_dirty = True
+
+    for db_path in db_files:
+        stamp = db_stamp(db_path)
+        entry = cached_files.get(db_path.name)
+        if entry is None or entry.get("stamp") != stamp:
+            try:
+                parsed = parse_db_events(db_path)
+            except (sqlite3.Error, OSError):
+                continue
+            entry = {"stamp": stamp, "title": parsed["title"], "events": parsed["events"]}
+            cached_files[db_path.name] = entry
+            cache_dirty = True
+
+        conv_id = db_path.stem
+        for ev in entry.get("events") or []:
+            ekey = f"{conv_id}:{ev[0]}"
+            if ekey not in ev_map:
+                if first_init:
+                    ev_map[ekey] = UNASSIGNED_ACCOUNT
+                else:
+                    ev_map[ekey] = active if active else UNASSIGNED_ACCOUNT
+                ledger_dirty = True
+
+    if cache_dirty:
+        save_disk_cache(cache_path, disk_cache)
+    if ledger_dirty:
+        save_ledger(ledger_path, ledger)
+
+    return summarize_ledger(ledger, active)
+
+
+def claim_unassigned(ledger_path: Path | None, target_email: str) -> dict:
+    """Assign all unassigned historical events in the ledger to target_email."""
+    target = (target_email or "").strip().lower()
+    ledger = load_ledger(ledger_path)
+    claimed = 0
+    if target:
+        ev_map: dict = ledger["events"]
+        for k, v in list(ev_map.items()):
+            if not v or v == UNASSIGNED_ACCOUNT:
+                ev_map[k] = target
+                claimed += 1
+        if target not in ledger["accounts"]:
+            now = int(datetime.now().timestamp())
+            ledger["accounts"][target] = {
+                "email": target,
+                "name": "",
+                "plan": "",
+                "tier": "",
+                "first_seen": now,
+                "last_seen": now,
+            }
+        if claimed > 0:
+            save_ledger(ledger_path, ledger)
+    out = summarize_ledger(ledger, target)
+    out["claimed"] = claimed
+    return out
+
+
+def summarize_ledger(ledger: dict, active_email: str = "") -> dict:
+    ev_map = ledger.get("events") or {}
+    counts: dict[str, int] = {}
+    for acc in ev_map.values():
+        k = acc or UNASSIGNED_ACCOUNT
+        counts[k] = counts.get(k, 0) + 1
+
+    active = (active_email or "").strip().lower()
+    accs_raw = ledger.get("accounts") or {}
+    all_emails = set(accs_raw.keys()) | {k for k in counts if k != UNASSIGNED_ACCOUNT}
+    if active:
+        all_emails.add(active)
+
+    accounts_list: list[dict] = []
+    for em in all_emails:
+        meta = accs_raw.get(em) if isinstance(accs_raw.get(em), dict) else {}
+        accounts_list.append({
+            "email": em,
+            "name": meta.get("name") or "",
+            "plan": meta.get("plan") or "",
+            "tier": meta.get("tier") or "",
+            "calls": counts.get(em, 0),
+            "is_active": em == active,
+            "last_seen": int(meta.get("last_seen") or 0),
+            "has_snapshot": bool((ledger.get("snapshots") or {}).get(em)),
+        })
+    accounts_list.sort(key=lambda x: (0 if x["is_active"] else 1, -x["last_seen"], x["email"]))
+
+    return {
+        "initialized_at": int(ledger.get("initialized_at") or 0),
+        "active_account": active,
+        "accounts": accounts_list,
+        "unassigned_calls": counts.get(UNASSIGNED_ACCOUNT, 0),
+        "total_calls": len(ev_map),
+    }
 
 
 # --- pricing -----------------------------------------------------------------
@@ -440,18 +655,32 @@ def discover_swarm_tree(db_path: Path, max_members: int = 40) -> tuple[list[str]
     return sorted(visited), root_id, names
 
 
-def aggregate_session(db_path: Path, rules: list[dict], include_swarm: bool = True) -> dict:
+def aggregate_session(
+    db_path: Path,
+    rules: list[dict],
+    include_swarm: bool = True,
+    ledger: dict | None = None,
+    account_mode: str = "combined",
+    account_filter: str | None = None,
+) -> dict:
     parsed = parse_db_events(db_path)
     events = parsed["events"]
+    conv_id = db_path.stem
     summary = empty_bucket()
     by_model: dict[str, dict] = {}
     recent_calls: list[dict] = []
+    session_accounts: list[str] = []
 
     started_at = 0
     updated_at = 0
 
     for ev in events:
         gen_idx, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
+        ev_acc = event_account(ledger, conv_id, gen_idx)
+        if ev_acc not in session_accounts:
+            session_accounts.append(ev_acc)
+        if not matches_account_filter(ev_acc, account_mode, account_filter):
+            continue
         if started_at == 0 or ts < started_at:
             started_at = ts
         if ts > updated_at:
@@ -482,6 +711,7 @@ def aggregate_session(db_path: Path, rules: list[dict], include_swarm: bool = Tr
         recent_calls.append({
             "idx": gen_idx,
             "timestamp": ts,
+            "account": ev_acc,
             "model_id": slug,
             "display_name": mkey,
             "input_tokens": in_tok,
@@ -516,13 +746,19 @@ def aggregate_session(db_path: Path, rules: list[dict], include_swarm: bool = Tr
                 if mid == self_id:
                     m_sum = self_summary
                     m_models = [x["display_name"] for x in models_list]
-                    m_events = events
+                    m_events = [
+                        ev for ev in events
+                        if matches_account_filter(event_account(ledger, conv_id, ev[0]), account_mode, account_filter)
+                    ]
                 else:
                     try:
                         m_parsed = parse_db_events(mp)
                     except (sqlite3.Error, OSError):
                         continue
-                    m_events = m_parsed["events"]
+                    m_events = [
+                        ev for ev in m_parsed["events"]
+                        if matches_account_filter(event_account(ledger, mp.stem, ev[0]), account_mode, account_filter)
+                    ]
                     mb_total = empty_bucket()
                     m_model_names: list[str] = []
                     for ev in m_events:
@@ -590,6 +826,9 @@ def aggregate_session(db_path: Path, rules: list[dict], include_swarm: bool = Tr
         "title": parsed["title"],
         "started_at": started_at,
         "updated_at": updated_at,
+        "account_mode": account_mode,
+        "account_filter": account_filter or "all",
+        "session_accounts": session_accounts,
         "summary": self_summary,
         "by_model": models_list,
         "recent_calls": list(reversed(recent_calls[-25:])),
@@ -658,6 +897,9 @@ def aggregate_history(
     end_str: str | None,
     rules: list[dict],
     cache_path: Path | None,
+    ledger: dict | None = None,
+    account_mode: str = "combined",
+    account_filter: str | None = None,
 ) -> dict:
     start_ts, end_ts, start_iso, end_iso = resolve_date_range(range_name, start_str, end_str)
     disk_cache = load_disk_cache(cache_path)
@@ -666,6 +908,7 @@ def aggregate_history(
 
     summary = empty_bucket()
     by_model: dict[str, dict] = {}
+    by_account: dict[str, dict] = {}
     by_day: dict[str, dict] = {}
     conv_rows: list[dict] = []
 
@@ -679,6 +922,7 @@ def aggregate_history(
     active_conversations = 0
     min_day: str | None = None
     max_day: str | None = None
+    accs_meta = (ledger.get("accounts") or {}) if isinstance(ledger, dict) else {}
 
     for db_path in db_files:
         stamp = db_stamp(db_path)
@@ -692,12 +936,17 @@ def aggregate_history(
             cached_files[db_path.name] = entry
             cache_dirty = True
 
+        conv_id = db_path.stem
         conv_bucket = empty_bucket()
         conv_last_ts = 0
+        conv_accounts: list[str] = []
 
         for ev in entry.get("events") or []:
-            _, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
+            gen_idx, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
             if ts < start_ts or ts >= end_ts:
+                continue
+            ev_acc = event_account(ledger, conv_id, gen_idx)
+            if not matches_account_filter(ev_acc, account_mode, account_filter):
                 continue
 
             pricing = resolve_pricing(slug, rules)
@@ -705,8 +954,20 @@ def aggregate_history(
 
             add_to_bucket(summary, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
             add_to_bucket(conv_bucket, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
+            if ev_acc not in conv_accounts:
+                conv_accounts.append(ev_acc)
             if ts > conv_last_ts:
                 conv_last_ts = ts
+
+            ab = by_account.get(ev_acc)
+            if ab is None:
+                meta = accs_meta.get(ev_acc) if isinstance(accs_meta.get(ev_acc), dict) else {}
+                ab = empty_bucket()
+                ab["account"] = ev_acc
+                ab["name"] = meta.get("name") or ""
+                ab["plan"] = meta.get("plan") or ""
+                by_account[ev_acc] = ab
+            add_to_bucket(ab, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
 
             mkey = disp or slug or "Unknown Model"
             mb = by_model.get(mkey)
@@ -739,9 +1000,10 @@ def aggregate_history(
         if conv_bucket["calls"] > 0:
             active_conversations += 1
             fin = finalize_bucket(conv_bucket)
-            fin["conversation_id"] = db_path.stem
-            fin["title"] = entry.get("title") or db_path.stem[:8]
+            fin["conversation_id"] = conv_id
+            fin["title"] = entry.get("title") or conv_id[:8]
             fin["last_active"] = conv_last_ts
+            fin["accounts"] = conv_accounts
             conv_rows.append(fin)
 
     if cache_dirty:
@@ -769,6 +1031,8 @@ def aggregate_history(
 
     models_list = [finalize_bucket(b) for b in by_model.values()]
     models_list.sort(key=lambda x: x["cost_usd"], reverse=True)
+    accounts_breakdown = [finalize_bucket(b) for b in by_account.values()]
+    accounts_breakdown.sort(key=lambda x: (1 if x["account"] == UNASSIGNED_ACCOUNT else 0, -x["cost_usd"]))
     conv_rows.sort(key=lambda x: x["cost_usd"], reverse=True)
 
     fin_summary = finalize_bucket(summary)
@@ -779,15 +1043,18 @@ def aggregate_history(
         "range": range_name,
         "start": start_iso or min_day,
         "end": end_iso or max_day,
+        "account_mode": account_mode,
+        "account_filter": account_filter or "all",
         "summary": fin_summary,
         "daily": daily_list,
         "by_model": models_list,
+        "by_account": accounts_breakdown,
         "conversations": conv_rows[:25],
     }
 
 
-def load_all_cached_events(conv_dir: Path, cache_path: Path | None) -> tuple[list[list], int]:
-    """Load all generation events across all conversation DBs using the incremental disk cache."""
+def load_all_cached_events(conv_dir: Path, cache_path: Path | None) -> tuple[list[tuple[str, list]], int]:
+    """Load all (conv_id, event) pairs across all conversation DBs using the incremental disk cache."""
     disk_cache = load_disk_cache(cache_path)
     cached_files: dict = disk_cache["files"]
     cache_dirty = False
@@ -798,7 +1065,7 @@ def load_all_cached_events(conv_dir: Path, cache_path: Path | None) -> tuple[lis
         del cached_files[stale]
         cache_dirty = True
 
-    all_events: list[list] = []
+    all_events: list[tuple[str, list]] = []
     for db_path in db_files:
         stamp = db_stamp(db_path)
         entry = cached_files.get(db_path.name)
@@ -810,7 +1077,9 @@ def load_all_cached_events(conv_dir: Path, cache_path: Path | None) -> tuple[lis
             entry = {"stamp": stamp, "title": parsed["title"], "events": parsed["events"]}
             cached_files[db_path.name] = entry
             cache_dirty = True
-        all_events.extend(entry.get("events") or [])
+        cid = db_path.stem
+        for ev in entry.get("events") or []:
+            all_events.append((cid, ev))
 
     if cache_dirty:
         save_disk_cache(cache_path, disk_cache)
@@ -843,6 +1112,9 @@ def aggregate_quota_windows(
     rules: list[dict],
     cache_path: Path | None,
     now_ts: int | None = None,
+    ledger: dict | None = None,
+    account_mode: str = "combined",
+    account_filter: str | None = None,
 ) -> dict:
     """Compute spent USD and estimated quota limit for 5h / 1week windows and model pools.
 
@@ -893,9 +1165,12 @@ def aggregate_quota_windows(
         bucket = empty_bucket()
         by_model: dict[str, dict] = {}
 
-        for ev in all_events:
-            _, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
+        for cid, ev in all_events:
+            gen_idx, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
             if ts < last_reset or ts > now:
+                continue
+            ev_acc = event_account(ledger, cid, gen_idx)
+            if not matches_account_filter(ev_acc, account_mode, account_filter):
                 continue
             if norm_prefixes and not _event_matches_prefixes(slug, disp, norm_prefixes):
                 continue
@@ -950,6 +1225,8 @@ def aggregate_quota_windows(
     return {
         "now_ts": now,
         "total_databases": total_dbs,
+        "account_mode": account_mode,
+        "account_filter": account_filter or "all",
         "windows": results,
     }
 
@@ -958,7 +1235,11 @@ def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Antigravity usage, token metering, cache hit & USD cost analytics.")
-    parser.add_argument("--mode", choices=("session", "history", "pricing", "quota"), required=True)
+    parser.add_argument(
+        "--mode",
+        choices=("session", "history", "pricing", "quota", "sync-ledger", "claim-unassigned"),
+        required=True,
+    )
     parser.add_argument("--db", help="Conversation .db path (for session mode)")
     parser.add_argument("--conversations-dir", help="Directory containing conversation .db files (for history/quota mode)")
     parser.add_argument("--range", default="7d", help="today | 7d | 30d | all | custom")
@@ -967,13 +1248,43 @@ def main() -> None:
     parser.add_argument("--windows-json", default=None, help="JSON list of quota window specs (for quota mode)")
     parser.add_argument("--pricing-file", default=None, help="Path to user pricing overrides JSON")
     parser.add_argument("--cache-file", default=None, help="Path to parsed DB cache JSON")
+    parser.add_argument("--ledger-file", default=None, help="Path to account attribution ledger JSON")
+    parser.add_argument("--account-mode", default="combined", choices=("combined", "account"))
+    parser.add_argument("--account-filter", default=None, help="Target account email or __unassigned__ or all")
+    parser.add_argument("--account-email", default="", help="Currently active account email (for sync/claim)")
+    parser.add_argument("--account-name", default="", help="Currently active account display name")
+    parser.add_argument("--account-plan", default="", help="Currently active account plan name")
+    parser.add_argument("--account-tier", default="", help="Currently active account tier name")
     args = parser.parse_args()
 
     rules = load_pricing(args.pricing_file)
+    ledger_path = Path(args.ledger_file).expanduser() if args.ledger_file else None
+    conv_dir = Path(args.conversations_dir).expanduser() if args.conversations_dir else (Path.home() / ".gemini" / "antigravity" / "conversations")
+    cache_path = Path(args.cache_file).expanduser() if args.cache_file else None
 
     if args.mode == "pricing":
         print(json.dumps({"rules": rules, "defaults": DEFAULT_PRICING}))
         return
+
+    if args.mode == "sync-ledger":
+        result = sync_ledger(
+            conv_dir,
+            cache_path,
+            ledger_path,
+            account_email=args.account_email,
+            account_name=args.account_name,
+            account_plan=args.account_plan,
+            account_tier=args.account_tier,
+        )
+        print(json.dumps(result))
+        return
+
+    if args.mode == "claim-unassigned":
+        result = claim_unassigned(ledger_path, args.account_email)
+        print(json.dumps(result))
+        return
+
+    ledger = load_ledger(ledger_path) if ledger_path else None
 
     if args.mode == "session":
         if not args.db:
@@ -981,12 +1292,15 @@ def main() -> None:
         db_path = Path(args.db).expanduser()
         if not db_path.is_file():
             raise SystemExit(f"Conversation database not found: {db_path}")
-        result = aggregate_session(db_path, rules)
+        result = aggregate_session(
+            db_path,
+            rules,
+            ledger=ledger,
+            account_mode=args.account_mode,
+            account_filter=args.account_filter,
+        )
         print(json.dumps(result))
         return
-
-    conv_dir = Path(args.conversations_dir).expanduser() if args.conversations_dir else (Path.home() / ".gemini" / "antigravity" / "conversations")
-    cache_path = Path(args.cache_file).expanduser() if args.cache_file else None
 
     if args.mode == "quota":
         default_windows = [
@@ -997,11 +1311,29 @@ def main() -> None:
             windows_spec = json.loads(args.windows_json) if args.windows_json else default_windows
         except json.JSONDecodeError:
             windows_spec = default_windows
-        result = aggregate_quota_windows(conv_dir, windows_spec, rules, cache_path)
+        result = aggregate_quota_windows(
+            conv_dir,
+            windows_spec,
+            rules,
+            cache_path,
+            ledger=ledger,
+            account_mode=args.account_mode,
+            account_filter=args.account_filter,
+        )
         print(json.dumps(result))
         return
 
-    result = aggregate_history(conv_dir, args.range, args.start, args.end, rules, cache_path)
+    result = aggregate_history(
+        conv_dir,
+        args.range,
+        args.start,
+        args.end,
+        rules,
+        cache_path,
+        ledger=ledger,
+        account_mode=args.account_mode,
+        account_filter=args.account_filter,
+    )
     print(json.dumps(result))
 
 

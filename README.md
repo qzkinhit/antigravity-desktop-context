@@ -6,6 +6,16 @@ In contrast to other context monitors, which estimate usage from the conversatio
 
 ![The agy CLI's built-in /context next to the Context Usage panel in the Antigravity 2.0 desktop app, on the same conversation](docs/img/cli-vs-panel.png)
 
+## Fork Enhancements
+
+Based on [`dimitr-io/antigravity-desktop-context`](https://github.com/dimitr-io/antigravity-desktop-context) and [`MaJingyiFighting/antigravity-desktop-context`](https://github.com/MaJingyiFighting/antigravity-desktop-context), this fork includes:
+
+- **512K real context window**: Prioritizes the conversation's actual `request_budget` (currently `512,000` tokens for Gemini 4) instead of the inflated 1M catalog value, so the usage bar and percentage reflect true compaction capacity.
+- **Dual-mode multi-account tracking (按账号 / 混合全部)**:
+  - **Per-Account mode**: Automatically attributes each new model call to the currently signed-in Google account, keeps quota calibrations separate per account, caches offline quota snapshots so you can inspect Account A even after switching to Account B, and provides a one-click button to assign pre-existing unassigned history.
+  - **Combined mode**: Aggregates usage across all accounts with a **By Account** breakdown in the History tab.
+- **USD cost, cache hit analytics, 5h/1w quotas, Swarm aggregation & bilingual (中/EN) UI**: Live session & historical cost metering, cache savings, Gemini and Claude/OSS 5h & 1w quota estimation, and Swarm/subagent rollups.
+
 ## Installation
 
 Requires the Antigravity 2.0 desktop app and Python 3 on your `PATH` (`python`, `py` or `python3`).
@@ -14,12 +24,12 @@ Requires the Antigravity 2.0 desktop app and Python 3 on your `PATH` (`python`, 
 
    ```bash
    # macOS / Linux
-   git clone https://github.com/dimitr-io/antigravity-desktop-context.git ~/.gemini/config/plugins/desktop-context
+   git clone https://github.com/qzkinhit/antigravity-desktop-context.git ~/.gemini/config/plugins/desktop-context
    ```
 
    ```powershell
    # Windows (PowerShell)
-   git clone https://github.com/dimitr-io/antigravity-desktop-context.git "$HOME\.gemini\config\plugins\desktop-context"
+   git clone https://github.com/qzkinhit/antigravity-desktop-context.git "$HOME\.gemini\config\plugins\desktop-context"
    ```
 
 2. Restart Antigravity, open **Customizations → Installed**, and turn **Context Usage** on.

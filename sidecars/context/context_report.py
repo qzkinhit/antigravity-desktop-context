@@ -693,7 +693,7 @@ NATIVE_CONTEXT_WINDOWS = [
     ("claude-sonnet-4-6", 250_000),
     ("claude-", 1_000_000),
     ("gpt-oss-", 131_072),
-    ("gemini-", 1_048_576),
+    ("gemini-", 512_000),
 ]
 
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
@@ -786,7 +786,17 @@ def main():
     if args.model_catalog:
         with open(args.model_catalog, encoding="utf-8") as fh:
             catalog_entry = json.load(fh).get(model_id(gen)) or {}
-    limit = args.limit if args.limit > 0 else int(catalog_entry.get("maxTokens") or 0) or context_limit(gen)
+    budget = request_budget(gen)
+    catalog_max = int(catalog_entry.get("maxTokens") or 0)
+    native_max = context_limit(gen)
+    if args.limit > 0:
+        limit = args.limit
+    elif budget > 0:
+        limit = budget
+    elif native_max > 0:
+        limit = min(catalog_max, native_max) if catalog_max > 0 else native_max
+    else:
+        limit = catalog_max
     st = collect_stats(steps, gen, limit)
     model = catalog_entry.get("displayName") or model_name(gen)
     system_files = detect_system_files(os.path.expanduser("~"), args.workspace, args.app_dir)
