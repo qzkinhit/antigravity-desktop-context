@@ -118,11 +118,41 @@ async function refreshCatalog() {
     const resp = await lsRequest('GetAvailableModels', { metadata: { ideName: 'antigravity', extensionName: 'antigravity' } });
     const models = resp?.response?.models || resp?.models || {};
     const catalog = {};
+    const aliases = {};
+    const registerAlias = (rawKey, entry) => {
+      const k = String(rawKey || '').trim().toLowerCase();
+      if (!k) return;
+      if (!aliases[k]) aliases[k] = entry;
+    };
     for (const [id, m] of Object.entries(models)) {
       const maxTokens = Number(m?.maxTokens) || 0;
-      if (maxTokens > 0) catalog[id] = { maxTokens, displayName: m.displayName || '' };
+      const displayName = m?.displayName || '';
+      const modelEnum = String(m?.model || '').trim();
+      const vertexId = String(m?.vertexModelId || '').trim();
+      if (maxTokens > 0 || displayName) {
+        catalog[id] = {
+          maxTokens,
+          displayName,
+          model: modelEnum,
+          vertexModelId: vertexId,
+        };
+      }
+      const aliasEntry = { id, displayName };
+      registerAlias(id, aliasEntry);
+      if (modelEnum) {
+        registerAlias(modelEnum, aliasEntry);
+        const phMatch = /^MODEL_PLACEHOLDER_M(\d+)$/i.exec(modelEnum);
+        if (phMatch) {
+          registerAlias(String(1000 + Number(phMatch[1])), aliasEntry);
+        }
+      }
+      if (vertexId) {
+        registerAlias(vertexId, aliasEntry);
+        registerAlias(vertexId.replace(/@.*$/, ''), aliasEntry);
+      }
     }
     if (Object.keys(catalog).length) {
+      catalog.__aliases = aliases;
       mkdirSync(DATA_DIR, { recursive: true });
       writeFileSync(CATALOG_PATH, JSON.stringify(catalog));
     }
@@ -242,8 +272,9 @@ function writeAccountSnapshot(email, snap) {
       }
     };
     trackWindow('gemini-5h', prev.group_signals?.gemini?.live5h, snap.group_signals?.gemini?.live5h);
-    trackWindow('gemini-1w', prev.detected_weekly, snap.detected_weekly);
+    trackWindow('gemini-1w', prev.group_signals?.gemini?.live1w || prev.detected_weekly, snap.group_signals?.gemini?.live1w || snap.detected_weekly);
     trackWindow('claude-5h', prev.group_signals?.claude?.live5h, snap.group_signals?.claude?.live5h);
+    trackWindow('claude-1w', prev.group_signals?.claude?.live1w, snap.group_signals?.claude?.live1w);
 
     all[email] = { ...snap, early_resets: earlyResets, baselines };
     mkdirSync(DATA_DIR, { recursive: true });
@@ -255,8 +286,13 @@ function extraConvArgs() {
   return existsSync(CLI_CONVERSATIONS) ? ['--extra-conversations-dir', CLI_CONVERSATIONS] : [];
 }
 
+function catalogArgs() {
+  return existsSync(CATALOG_PATH) ? ['--model-catalog', CATALOG_PATH] : [];
+}
+
 async function syncAccountLedger(force = false) {
   return withLedgerLock(async () => {
+    await refreshCatalog();
     const live = await fetchLiveQuota(force);
     const relayOverride = readRelayOverride();
     const rawEmail = live.account?.email || '';
@@ -277,6 +313,7 @@ async function syncAccountLedger(force = false) {
       '--mode', 'sync-ledger',
       '--conversations-dir', CONVERSATIONS,
       ...extraConvArgs(),
+      ...catalogArgs(),
       '--cache-file', USAGE_CACHE_PATH,
       '--ledger-file', LEDGER_PATH,
       '--account-email', stampEmail,
@@ -357,7 +394,7 @@ async function sessionUsage(conversationId, accountMode = 'combined', requestedA
   const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
   const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive);
   const cacheSlot = `${conversationId}|${mode}|${target}`;
-  const key = [fileStamp(db), fileStamp(`${db}-wal`), fileStamp(PRICING_PATH), fileStamp(LEDGER_PATH)].join('|');
+  const key = [fileStamp(db), fileStamp(`${db}-wal`), fileStamp(PRICING_PATH), fileStamp(LEDGER_PATH), fileStamp(CATALOG_PATH)].join('|');
   const cached = sessionUsageCache.get(cacheSlot);
   if (cached && cached.key === key) {
     const isSwarm = Boolean(cached.data?.swarm);
@@ -372,6 +409,7 @@ async function sessionUsage(conversationId, accountMode = 'combined', requestedA
     USAGE_SCRIPT,
     '--mode', 'session',
     '--db', db,
+    ...catalogArgs(),
     '--ledger-file', LEDGER_PATH,
     '--account-mode', mode,
     '--account-filter', target,
@@ -400,6 +438,7 @@ async function historyUsage(range, start, end, accountMode = 'combined', request
     '--mode', 'history',
     '--conversations-dir', CONVERSATIONS,
     ...extraConvArgs(),
+    ...catalogArgs(),
     '--range', validRange,
     '--cache-file', USAGE_CACHE_PATH,
     '--ledger-file', LEDGER_PATH,
@@ -598,37 +637,132 @@ function isInternalTabModel(label, modelId) {
 
 function quotaGroupForModel(label, modelId) {
   const s = `${label || ''} ${modelId || ''}`.toLowerCase();
-  if (s.includes('claude') || s.includes('oss')) return 'claude';
+  if (
+    /(?:^|[^a-z])(?:3p|claude|opus|sonnet|haiku|anthropic|gpt|oss|openai)(?:$|[^a-z])/i.test(s)
+    || /model_placeholder_m40[0-5]/i.test(s)
+  ) {
+    return 'claude';
+  }
   return 'gemini';
 }
 
-function buildGroupLiveSignals(modelItems) {
-  const groups = {
+function pickBetterQuotaItem(cur, cand) {
+  if (!cand) return cur;
+  if (!cur) return cand;
+  const curPrio = cur.priority ?? 1;
+  const candPrio = cand.priority ?? 1;
+  if (candPrio !== curPrio) return candPrio > curPrio ? cand : cur;
+  const curUsed = (cur.used_pct ?? 0) > 0 ? 1 : 0;
+  const candUsed = (cand.used_pct ?? 0) > 0 ? 1 : 0;
+  if (candUsed !== curUsed) return candUsed > curUsed ? cand : cur;
+  if ((cand.used_pct ?? -1) !== (cur.used_pct ?? -1)) {
+    return (cand.used_pct ?? -1) > (cur.used_pct ?? -1) ? cand : cur;
+  }
+  return (cand.next_reset_ts ?? Infinity) < (cur.next_reset_ts ?? Infinity) ? cand : cur;
+}
+
+function parseQuotaSummaryGroups(quotaSummaryResp, nowSec) {
+  const rawGroups = quotaSummaryResp?.response?.groups || quotaSummaryResp?.groups;
+  if (!Array.isArray(rawGroups) || !rawGroups.length) return null;
+  const pools = {
     gemini: { families: new Set(), live5h: null, live1w: null },
     claude: { families: new Set(), live5h: null, live1w: null },
   };
-  const pickBetter = (cur, cand) => {
-    if (!cur) return cand;
-    const curUsed = (cur.used_pct ?? 0) > 0 ? 1 : 0;
-    const candUsed = (cand.used_pct ?? 0) > 0 ? 1 : 0;
-    if (candUsed !== curUsed) return candUsed > curUsed ? cand : cur;
-    if ((cand.used_pct ?? -1) !== (cur.used_pct ?? -1)) {
-      return (cand.used_pct ?? -1) > (cur.used_pct ?? -1) ? cand : cur;
+  let anyBucket = false;
+
+  for (const grp of rawGroups) {
+    if (!grp || typeof grp !== 'object') continue;
+    const gTitle = String(grp.displayName || grp.name || grp.groupId || '');
+    const gDesc = String(grp.description || '');
+    const defaultPool = quotaGroupForModel(gTitle, `${grp.groupId || ''} ${gDesc}`);
+
+    // Extract family names from "Models within this group: A, B, C"
+    const colonIdx = gDesc.indexOf(':');
+    const modelsPart = colonIdx >= 0 ? gDesc.slice(colonIdx + 1) : '';
+    if (modelsPart) {
+      for (const rawFam of modelsPart.split(',')) {
+        const fam = stripThinkingTier(rawFam.trim());
+        if (fam && !/^orchestrator/i.test(fam)) {
+          pools[defaultPool].families.add(fam);
+        }
+      }
     }
-    return (cand.next_reset_ts ?? Infinity) < (cur.next_reset_ts ?? Infinity) ? cand : cur;
-  };
-  for (const m of modelItems) {
-    const gid = quotaGroupForModel(m.label, m.model_id);
-    const g = groups[gid];
-    const fam = stripThinkingTier(m.label) || m.label || m.model_id;
-    if (fam && !/^orchestrator/i.test(fam)) g.families.add(fam);
-    if (m.window === '5h' && (m.next_reset_ts || m.used_pct != null)) {
-      g.live5h = pickBetter(g.live5h, m);
+
+    const buckets = Array.isArray(grp.buckets) ? grp.buckets : [];
+    for (const b of buckets) {
+      if (!b || typeof b !== 'object') continue;
+      const bid = String(b.bucketId || b.id || '');
+      const bLabel = String(b.displayName || b.label || gTitle || bid);
+      const poolId = bid ? quotaGroupForModel(bLabel, bid) : defaultPool;
+      const hint = `${bid} ${b.window || ''} ${b.windowType || ''} ${bLabel}`;
+      const item = extractQuotaItem(b, bLabel, bid, nowSec, hint, 4);
+      if (!item) continue;
+      anyBucket = true;
+      if (item.window === '1w') {
+        pools[poolId].live1w = pickBetterQuotaItem(pools[poolId].live1w, item);
+      } else if (item.window === '5h') {
+        pools[poolId].live5h = pickBetterQuotaItem(pools[poolId].live5h, item);
+      }
     }
   }
+
+  return anyBucket ? pools : null;
+}
+
+function buildGroupLiveSignals(modelItems, summaryPools, fallbackItems, nowSec) {
+  const groups = {
+    gemini: { families: new Set(summaryPools?.gemini?.families || []), live5h: summaryPools?.gemini?.live5h || null, live1w: summaryPools?.gemini?.live1w || null },
+    claude: { families: new Set(summaryPools?.claude?.families || []), live5h: summaryPools?.claude?.live5h || null, live1w: summaryPools?.claude?.live1w || null },
+  };
+  const modelFallback = {
+    gemini: { live5h: null, live1w: null },
+    claude: { live5h: null, live1w: null },
+  };
+
+  for (const m of modelItems) {
+    const gid = quotaGroupForModel(m.label, m.model_id);
+    const fam = stripThinkingTier(m.label) || m.label || m.model_id;
+    if (fam && !/^orchestrator/i.test(fam)) groups[gid].families.add(fam);
+    if (m.window === '5h' && (m.next_reset_ts || m.used_pct != null)) {
+      modelFallback[gid].live5h = pickBetterQuotaItem(modelFallback[gid].live5h, m);
+    } else if (m.window === '1w' && (m.next_reset_ts || m.used_pct != null)) {
+      modelFallback[gid].live1w = pickBetterQuotaItem(modelFallback[gid].live1w, m);
+    }
+  }
+
+  // Only inspect generic tree-walked account weekly items if authoritative group summary lacked a 1w bucket
+  for (const it of (fallbackItems || [])) {
+    if (it.window !== '1w' || (it.priority ?? 1) <= 1) continue;
+    if (!it.next_reset_ts && it.used_pct == null) continue;
+    const gid = quotaGroupForModel(it.label, it.model_id);
+    modelFallback[gid].live1w = pickBetterQuotaItem(modelFallback[gid].live1w, it);
+  }
+
+  for (const gid of ['gemini', 'claude']) {
+    for (const key of ['live5h', 'live1w']) {
+      const auth = groups[gid][key];
+      const fb = modelFallback[gid][key];
+      if (!auth && fb) {
+        // Ignore synthetic `now + 5h` rolling preview resetTime when used_pct === 0
+        const isSyntheticPreview = fb.used_pct === 0 && fb.next_reset_ts && Math.abs((fb.next_reset_ts - nowSec) - 18000) <= 180;
+        groups[gid][key] = isSyntheticPreview ? { ...fb, next_reset_ts: null } : fb;
+      } else if (auth && !auth.next_reset_ts && (auth.used_pct ?? 0) > 0 && fb?.next_reset_ts) {
+        groups[gid][key] = { ...auth, next_reset_ts: fb.next_reset_ts };
+      }
+    }
+  }
+
   return {
-    gemini: { families: [...groups.gemini.families], live5h: groups.gemini.live5h },
-    claude: { families: [...groups.claude.families], live5h: groups.claude.live5h },
+    gemini: {
+      families: [...groups.gemini.families],
+      live5h: groups.gemini.live5h,
+      live1w: groups.gemini.live1w,
+    },
+    claude: {
+      families: [...groups.claude.families],
+      live5h: groups.claude.live5h,
+      live1w: groups.claude.live1w,
+    },
   };
 }
 
@@ -650,13 +784,13 @@ async function fetchLiveQuota(force = false) {
   const seenModelKey = new Set();
   const pushItem = (it, isModel = false) => {
     if (!it) return;
-    const k = `${it.label}|${it.window || ''}|${it.next_reset_ts || ''}|${it.used_pct ?? ''}`;
+    const k = `${it.label}|${it.model_id || ''}|${it.window || ''}|${it.next_reset_ts || ''}|${it.used_pct ?? ''}`;
     if (!seenKey.has(k)) {
       seenKey.add(k);
       items.push(it);
     }
     if (isModel && it.label && !isInternalTabModel(it.label, it.model_id)) {
-      const mk = `${it.model_id || it.label}|${it.next_reset_ts || ''}`;
+      const mk = `${it.model_id || it.label}|${it.window || ''}|${it.next_reset_ts || ''}`;
       if (!seenModelKey.has(mk)) {
         seenModelKey.add(mk);
         modelItems.push(it);
@@ -682,7 +816,7 @@ async function fetchLiveQuota(force = false) {
       const label = c.label || c.displayName || '';
       const mid = c.modelId || c.modelOrAlias?.model || '';
       pushItem(extractQuotaItem(c.quotaInfo, label, mid, nowSec, 'model', 1), true);
-      pushItem(extractQuotaItem(c.weeklyQuotaInfo, label, mid, nowSec, 'weekly', 2), false);
+      pushItem(extractQuotaItem(c.weeklyQuotaInfo, label, mid, nowSec, 'weekly', 2), true);
     }
     walkQuotaTree(us, 'userStatus', nowSec, (it) => pushItem(it, false));
   }
@@ -691,34 +825,29 @@ async function fetchLiveQuota(force = false) {
   for (const [id, m] of Object.entries(availModels)) {
     const label = m?.displayName || id;
     pushItem(extractQuotaItem(m?.quotaInfo, label, id, nowSec, 'model', 1), true);
-    pushItem(extractQuotaItem(m?.weeklyQuotaInfo, label, id, nowSec, 'weekly', 2), false);
+    pushItem(extractQuotaItem(m?.weeklyQuotaInfo, label, id, nowSec, 'weekly', 2), true);
   }
   if (availResp && typeof availResp === 'object') {
     walkQuotaTree(availResp, 'avail', nowSec, (it) => pushItem(it, false));
   }
-  if (quotaSummaryResp && typeof quotaSummaryResp === 'object') {
+
+  const summaryPools = parseQuotaSummaryGroups(quotaSummaryResp, nowSec);
+  if (!summaryPools && quotaSummaryResp && typeof quotaSummaryResp === 'object') {
     walkQuotaTree(quotaSummaryResp, 'quotaSummary', nowSec, (it) => pushItem({ ...it, priority: Math.max(it.priority ?? 1, 3) }, false));
   }
 
-  const groupSignals = buildGroupLiveSignals(modelItems);
+  const groupSignals = buildGroupLiveSignals(modelItems, summaryPools, items, nowSec);
+  const detectedWeekly = groupSignals.gemini.live1w || null;
+  const hasAnySignal = Boolean(
+    items.length > 0
+    || groupSignals.gemini.live5h
+    || groupSignals.gemini.live1w
+    || groupSignals.claude.live5h
+    || groupSignals.claude.live1w,
+  );
 
-  // Pick account-level weekly signal (only priority >= 2 and never a per-model 7d entry)
-  const pickAccountWeekly = () => {
-    const cands = items.filter((x) => {
-      if (x.window !== '1w') return false;
-      if (!x.next_reset_ts && x.used_pct == null) return false;
-      if ((x.priority ?? 1) <= 1) return false;
-      if (/argon|neon|hydrogen|carbon|flash|claude|oss/i.test(`${x.label || ''} ${x.model_id || ''}`)) return false;
-      return true;
-    });
-    if (!cands.length) return null;
-    cands.sort((a, b) => ((b.priority ?? 1) - (a.priority ?? 1)) || ((b.used_pct ?? -1) - (a.used_pct ?? -1)));
-    return cands[0];
-  };
-
-  const detectedWeekly = pickAccountWeekly();
   const result = {
-    available: items.length > 0,
+    available: hasAnySignal,
     plan: planName,
     account: {
       email: accountEmail,
@@ -730,7 +859,7 @@ async function fetchLiveQuota(force = false) {
     detected_weekly: detectedWeekly,
     models: modelItems.slice(0, 40),
   };
-  if (accountEmail && items.length > 0) {
+  if (accountEmail && hasAnySignal) {
     writeAccountSnapshot(accountEmail, {
       email: accountEmail,
       name: accountName,
@@ -797,10 +926,10 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
   let signalSource = 'live';
   let snapshotSavedAt = null;
   let gs = live.group_signals || {
-    gemini: { families: [], live5h: null },
-    claude: { families: [], live5h: null },
+    gemini: { families: [], live5h: null, live1w: null },
+    claude: { families: [], live5h: null, live1w: null },
   };
-  let detectedWeekly = live.detected_weekly || null;
+  let detectedWeekly = gs.gemini?.live1w || live.detected_weekly || null;
 
   const allSnapshots = readSnapshots();
   const loggedInEmail = live.account?.email || '';
@@ -827,17 +956,22 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
         gemini: {
           families: snap.group_signals?.gemini?.families || [],
           live5h: stripExpired(snap.group_signals?.gemini?.live5h || null),
+          live1w: stripExpired(snap.group_signals?.gemini?.live1w || snap.detected_weekly || null),
         },
         claude: {
           families: snap.group_signals?.claude?.families || [],
           live5h: stripExpired(snap.group_signals?.claude?.live5h || null),
+          live1w: stripExpired(snap.group_signals?.claude?.live1w || null),
         },
       };
-      detectedWeekly = stripExpired(snap.detected_weekly || null);
+      detectedWeekly = gs.gemini.live1w;
     } else {
       signalPlan = '';
       signalAvailable = false;
-      gs = { gemini: { families: [], live5h: null }, claude: { families: [], live5h: null } };
+      gs = {
+        gemini: { families: [], live5h: null, live1w: null },
+        claude: { families: [], live5h: null, live1w: null },
+      };
       detectedWeekly = null;
     }
   }
@@ -857,7 +991,7 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
         ...filter,
       };
     }
-    if (det) {
+    if (det && (det.used_pct != null || det.next_reset_ts != null)) {
       return {
         id,
         duration_sec: durationSec,
@@ -872,14 +1006,14 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
     return { id, duration_sec: durationSec, next_reset_ts: null, min_start_ts: minStart, used_pct: null, source: 'rolling', ...filter };
   };
 
-  const geminiFilter = { exclude_prefixes: ['claude', 'gpt-oss'] };
-  const claudeFilter = { model_prefixes: ['claude', 'gpt-oss'] };
+  const geminiFilter = { pool: 'gemini', exclude_prefixes: ['claude', 'gpt-oss'] };
+  const claudeFilter = { pool: 'claude', model_prefixes: ['claude', 'gpt-oss'] };
 
   const specs = [
     buildSpec('gemini-5h', 18000, gs.gemini?.live5h || null, geminiFilter),
-    buildSpec('gemini-1w', 604800, detectedWeekly, geminiFilter),
+    buildSpec('gemini-1w', 604800, gs.gemini?.live1w || detectedWeekly || null, geminiFilter),
     buildSpec('claude-5h', 18000, gs.claude?.live5h || null, claudeFilter),
-    buildSpec('claude-1w', 604800, null, claudeFilter),
+    buildSpec('claude-1w', 604800, gs.claude?.live1w || null, claudeFilter),
   ];
 
   const { cmd, pre } = await findPython();
@@ -889,6 +1023,7 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
     '--mode', 'quota',
     '--conversations-dir', CONVERSATIONS,
     ...extraConvArgs(),
+    ...catalogArgs(),
     '--cache-file', USAGE_CACHE_PATH,
     '--ledger-file', LEDGER_PATH,
     '--account-mode', mode,

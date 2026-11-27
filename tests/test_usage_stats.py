@@ -55,11 +55,15 @@ def make_db(path: Path, calls: list[dict], title: str = "Build feature") -> None
     for gen_idx, c in enumerate(calls):
         ts_start = int(c.get("ts_start", c["ts"]))
         ts_end = int(c["ts"])
+        end_md_parts = [f(1, f(1, ts_start))]
+        if c.get("ts_completed"):
+            end_md_parts.append(f(7, f(1, int(c["ts_completed"]))))
         conn.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, 15, 3, ?, ?)",
                      (step_idx, f(1, f(1, ts_start)), b""))
         conn.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, 15, 3, ?, ?)",
-                     (step_idx + 1, f(1, f(1, ts_end)), b""))
+                     (step_idx + 1, m(*end_md_parts) if c.get("ts_completed") else f(1, f(1, ts_end)), b""))
         usage_pb = m(
+            f(1, c["enum_id"]) if c.get("enum_id") else b"",
             f(2, c.get("in", 0)),
             f(3, c.get("out", 0)),
             f(4, c.get("cw", 0)),
@@ -119,9 +123,9 @@ class UsageStatsTest(unittest.TestCase):
         now = 1_750_000_000
         make_db(app_db, [{"ts": now - 600, "planner": "gemini-4-neon-high", "in": 1_000_000}], title="App session")
 
-        # 1. Initial sync marks pre-existing calls as unassigned (Relay / API)
+        # 1a. Initial sync while in Relay / signed-out mode (account_email="") marks calls as unassigned
         s1 = usage_stats.sync_ledger(self.app_dir, self.cache_file, self.ledger_file,
-                                     account_email="user1@example.com", now_ts=now, extra_dirs=[self.cli_dir])
+                                     account_email="", now_ts=now, extra_dirs=[self.cli_dir])
         self.assertEqual(s1["unassigned_calls"], 1)
 
         # 2. Transfer unassigned calls to user1@example.com and set an alias
@@ -174,6 +178,93 @@ class UsageStatsTest(unittest.TestCase):
         self.assertEqual(w["est_method"], "delta")
         self.assertAlmostEqual(w["spent_usd"], 3.00, places=4)
         self.assertAlmostEqual(w["est_total_usd"], 30.00, places=2)
+
+    def test_first_init_signed_in_attributes_existing_opus_and_gemini_calls(self):
+        now = 1_750_020_000
+        db = self.app_dir / "dddddddd-dddd-dddd-dddd-dddddddddddd.db"
+        make_db(db, [
+            {"ts": now - 300, "enum_id": 1402, "resp_model": "MODEL_PLACEHOLDER_M402", "in": 1_000_000, "out": 0},
+        ])
+        s = usage_stats.sync_ledger(self.app_dir, self.cache_file, self.ledger_file,
+                                    account_email="pro@example.com", now_ts=now)
+        self.assertEqual(s["unassigned_calls"], 0)
+        self.assertEqual(s["accounts"][0]["email"], "pro@example.com")
+        self.assertEqual(s["accounts"][0]["calls"], 1)
+
+    def test_two_pool_opus_and_gpt_oss_isolation_and_long_thinking_completion_ts(self):
+        now = 1_750_030_000
+        db = self.app_dir / "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee.db"
+        # Turn 0: Gemini 4 Carbon ($4.00/1M in)
+        # Turn 1: Claude Opus 5.5 High via placeholder + enum_id=1402, long thinking:
+        #         created at now - 300s, completed at now - 160s (+140s thinking), server resetTime = (now - 158s) + 18000!
+        # Turn 2: Claude Opus 5.5 via Vertex publisher prefix ($4.00/1M in)
+        # Turn 3: GPT-OSS 120B via Vertex maas slug ($0.15/1M in)
+        make_db(db, [
+            {"ts": now - 400, "planner": "gemini-4-carbon-high", "in": 1_000_000},
+            {"ts_start": now - 300, "ts": now - 300, "ts_completed": now - 160,
+             "enum_id": 1402, "resp_model": "MODEL_PLACEHOLDER_M402", "in": 1_000_000},
+            {"ts": now - 100, "resp_model": "publishers/anthropic/models/claude-opus-5-5@default", "in": 500_000},
+            {"ts": now - 50, "resp_model": "openai/gpt-oss-120b-maas", "in": 1_000_000},
+        ])
+        usage_stats.sync_ledger(self.app_dir, self.cache_file, self.ledger_file,
+                                account_email="pro@example.com", now_ts=now)
+        ledger = usage_stats.load_ledger(self.ledger_file)
+
+        # Server anchored 3p-5h right when Turn 1 completed (2s after step completion timestamp)
+        claude_5h_reset = (now - 158) + 18000
+        claude_1w_reset = (now - 158) + 604800
+        gemini_5h_reset = (now - 399) + 18000
+        gemini_1w_reset = (now - 399) + 604800
+
+        specs = [
+            {"id": "gemini-5h", "pool": "gemini", "duration_sec": 18000, "next_reset_ts": gemini_5h_reset, "used_pct": 10.0, "source": "live"},
+            {"id": "gemini-1w", "pool": "gemini", "duration_sec": 604800, "next_reset_ts": gemini_1w_reset, "used_pct": 4.0, "source": "live"},
+            {"id": "claude-5h", "pool": "claude", "duration_sec": 18000, "next_reset_ts": claude_5h_reset, "used_pct": 25.0, "source": "live"},
+            {"id": "claude-1w", "pool": "claude", "duration_sec": 604800, "next_reset_ts": claude_1w_reset, "used_pct": 12.5, "source": "live"},
+        ]
+        q = usage_stats.aggregate_quota_windows(
+            self.app_dir, specs, self.rules, self.cache_file,
+            now_ts=now, ledger=ledger, account_mode="account", account_filter="pro@example.com",
+        )
+        g5 = q["windows"]["gemini-5h"]
+        g1 = q["windows"]["gemini-1w"]
+        c5 = q["windows"]["claude-5h"]
+        c1 = q["windows"]["claude-1w"]
+
+        # Gemini pool ONLY gets Turn 0 ($4.00)
+        self.assertEqual(g5["summary"]["calls"], 1)
+        self.assertAlmostEqual(g5["spent_usd"], 4.00, places=4)
+        self.assertAlmostEqual(g1["spent_usd"], 4.00, places=4)
+
+        # Claude / 3P pool gets Turn 1 ($4.00) + Turn 2 ($2.00) + Turn 3 ($0.15) = $6.15 (3 calls)
+        self.assertEqual(c5["summary"]["calls"], 3)
+        self.assertAlmostEqual(c5["spent_usd"], 6.15, places=4)
+        self.assertAlmostEqual(c5["est_total_usd"], 24.60, places=2)
+        self.assertEqual(c1["summary"]["calls"], 3)
+        self.assertAlmostEqual(c1["spent_usd"], 6.15, places=4)
+        self.assertAlmostEqual(c1["est_total_usd"], 49.20, places=2)
+
+    def test_steps_model_usage_fallback_when_gen_metadata_unflushed(self):
+        now = 1_750_040_000
+        db = self.app_dir / "ffffffff-ffff-ffff-ffff-ffffffffffff.db"
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, "
+            "status integer NOT NULL DEFAULT 0, metadata blob, step_payload blob)"
+        )
+        conn.execute("CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0)")
+        # Step 1 is a completed Claude Opus 5.5 (Medium, enum 1401) turn recorded in steps.metadata.field(9)
+        u9 = m(f(1, 1401), f(2, 500_000), f(3, 100_000))
+        md = m(f(1, f(1, now - 60)), f(7, f(1, now - 30)), f(9, u9))
+        conn.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (1, 15, 3, ?, ?)", (md, b""))
+        conn.commit()
+        conn.close()
+
+        res = usage_stats.aggregate_session(db, self.rules, include_swarm=False)
+        # 0.5M * $4.00 + 0.1M * $20.00 = $2.00 + $2.00 = $4.00
+        self.assertEqual(res["summary"]["calls"], 1)
+        self.assertAlmostEqual(res["summary"]["cost_usd"], 4.00, places=4)
+        self.assertEqual(res["by_model"][0]["display_name"], "Claude Opus 5.5 (Medium)")
 
 
 if __name__ == "__main__":

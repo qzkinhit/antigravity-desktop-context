@@ -58,9 +58,146 @@ DEFAULT_PRICING: list[dict] = [
     {"prefix": "default", "label": "Default Fallback", "input": 1.50, "cache_read": 0.075, "cache_write": 0.0, "output": 7.50},
 ]
 
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
 LEDGER_SCHEMA_VERSION = 1
 UNASSIGNED_ACCOUNT = "__unassigned__"
+STEP_FALLBACK_IDX_OFFSET = 1_000_000
+
+# Built-in fallback map for internal Antigravity model enums & placeholder IDs
+# when live model-catalog.json is unavailable or offline.
+BUILTIN_MODEL_ALIASES: dict[str, tuple[str, str]] = {
+    "1026": ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
+    "model_claude_4_6_opus_thinking": ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
+    "1400": ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+    "model_placeholder_m400": ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+    "1401": ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+    "model_placeholder_m401": ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+    "1402": ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+    "model_placeholder_m402": ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+    "1403": ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+    "model_placeholder_m403": ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+    "1404": ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+    "model_placeholder_m404": ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+    "1405": ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+    "model_placeholder_m405": ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+    "model_openai_gpt_oss_120b_medium": ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
+    "gpt-oss-120b-maas": ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
+    "openai/gpt-oss-120b-maas": ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
+}
+
+PROVIDER_PREFIX_RE = re.compile(
+    r"^(?:publishers/[a-z0-9_-]+/models/|vertex_ai/|models/|anthropic/|anthropic\.|openai/|google/)",
+    re.I,
+)
+
+
+def load_model_catalog(catalog_file: str | Path | None) -> dict[str, tuple[str, str]]:
+    """Load alias -> (canonical_slug, display_name) from model-catalog.json."""
+    aliases = dict(BUILTIN_MODEL_ALIASES)
+    if not catalog_file:
+        return aliases
+    path = Path(catalog_file)
+    if not path.is_file():
+        return aliases
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return aliases
+    if not isinstance(raw, dict):
+        return aliases
+
+    raw_aliases = raw.get("__aliases")
+    if isinstance(raw_aliases, dict):
+        for k, v in raw_aliases.items():
+            if isinstance(v, dict) and v.get("id"):
+                aliases[str(k).strip().lower()] = (str(v["id"]), str(v.get("displayName") or ""))
+
+    for mid, info in raw.items():
+        if mid == "__aliases" or not isinstance(info, dict):
+            continue
+        disp = str(info.get("displayName") or "")
+        aliases[mid.strip().lower()] = (mid, disp)
+        menum = str(info.get("model") or "").strip().lower()
+        if menum:
+            aliases.setdefault(menum, (mid, disp))
+            m_ph = re.match(r"^model_placeholder_m(\d+)$", menum)
+            if m_ph:
+                aliases.setdefault(str(1000 + int(m_ph.group(1))), (mid, disp))
+        vid = str(info.get("vertexModelId") or "").strip().lower()
+        if vid:
+            aliases.setdefault(vid, (mid, disp))
+            aliases.setdefault(re.sub(r"@.*$", "", vid), (mid, disp))
+    return aliases
+
+
+def normalize_model_slug(raw_slug: str, aliases: dict[str, tuple[str, str]] | None = None) -> str:
+    """Canonicalize Vertex/provider/placeholder model identifiers into clean slugs."""
+    s = (raw_slug or "").strip().lower()
+    if not s:
+        return ""
+    lookup = aliases if aliases is not None else BUILTIN_MODEL_ALIASES
+    if s in lookup:
+        return lookup[s][0]
+    s = PROVIDER_PREFIX_RE.sub("", s)
+    s = re.sub(r"@.*$", "", s)
+    if s in lookup:
+        return lookup[s][0]
+    if s.endswith("-maas"):
+        s = s[:-5]
+    if s.startswith("model_openai_gpt_oss_"):
+        s = "gpt-oss-" + s[len("model_openai_gpt_oss_"):].replace("_", "-")
+    elif s.startswith("model_claude_"):
+        rest = s[len("model_claude_"):].replace("_", "-")
+        s = "claude-" + rest
+    elif re.match(r"^(?:opus|sonnet|haiku)-\d", s):
+        s = "claude-" + s
+    return s
+
+
+def resolve_model_identity(
+    planner_slug: str,
+    resp_model: str,
+    display_name: str,
+    enum_id: int = 0,
+    aliases: dict[str, tuple[str, str]] | None = None,
+) -> tuple[str, str]:
+    """Resolve (canonical_slug, display_name) across planner, response_model, display_name, and usage enum."""
+    lookup = aliases if aliases is not None else BUILTIN_MODEL_ALIASES
+    enum_key = str(enum_id) if enum_id > 0 else ""
+
+    # In Orchestrator sessions, planner_slug stays on the orchestrator wrapper while
+    # resp_model / enum_id / display_name records the actual model executing the turn.
+    if resp_model and ("orchestrator" in (planner_slug or "").lower() or not planner_slug):
+        raw_slug = resp_model
+    else:
+        raw_slug = planner_slug or resp_model or ""
+
+    slug = normalize_model_slug(raw_slug, lookup)
+    disp = (display_name or "").strip()
+
+    # If raw_slug was empty or an unresolved placeholder, consult enum_id and display_name
+    if (not slug or slug.startswith("model_placeholder_")) and enum_key in lookup:
+        cat_slug, cat_disp = lookup[enum_key]
+        slug = cat_slug
+        if not disp:
+            disp = cat_disp
+
+    if not slug or slug.startswith("model_placeholder_"):
+        from_disp = normalize_model_slug(slug_from_display(disp), lookup)
+        if from_disp:
+            slug = from_disp
+
+    if not disp:
+        if raw_slug.strip().lower() in lookup and lookup[raw_slug.strip().lower()][1]:
+            disp = lookup[raw_slug.strip().lower()][1]
+        elif slug in lookup and lookup[slug][1]:
+            disp = lookup[slug][1]
+        elif enum_key in lookup and lookup[enum_key][1]:
+            disp = lookup[enum_key][1]
+        else:
+            disp = model_label(slug) if slug else "Unknown Model"
+
+    return slug, disp
 
 
 # --- account ledger ----------------------------------------------------------
@@ -163,9 +300,11 @@ def sync_ledger(
     account_tier: str = "",
     now_ts: int | None = None,
     extra_dirs: list[Path] | None = None,
+    catalog_file: str | Path | None = None,
 ) -> dict:
     """Incrementally stamp newly observed (conv_key, gen_idx) events with the active account."""
     now = int(now_ts if now_ts is not None else datetime.now().timestamp())
+    aliases = load_model_catalog(catalog_file)
     disk_cache = load_disk_cache(cache_path)
     cached_files: dict = disk_cache["files"]
     cache_dirty = False
@@ -217,7 +356,7 @@ def sync_ledger(
         entry = cached_files.get(cache_key)
         if entry is None or entry.get("stamp") != stamp:
             try:
-                parsed = parse_db_events(db_path)
+                parsed = parse_db_events(db_path, aliases=aliases)
             except (sqlite3.Error, OSError):
                 continue
             entry = {"stamp": stamp, "source": tag, "title": parsed["title"], "events": parsed["events"]}
@@ -225,13 +364,25 @@ def sync_ledger(
             cache_dirty = True
 
         conv_key = db_path.stem if tag == "app" else f"{tag}:{db_path.stem}"
-        for ev in entry.get("events") or []:
+        ev_list = entry.get("events") or []
+        live_gen_idxs = {int(ev[0]) for ev in ev_list}
+        # Clean up transient step-fallback event keys once gen_metadata flushes the turn
+        prefix = f"{conv_key}:"
+        for k in [ek for ek in ev_map if ek.startswith(prefix)]:
+            try:
+                gidx = int(k.rsplit(":", 1)[1])
+            except ValueError:
+                continue
+            if gidx >= STEP_FALLBACK_IDX_OFFSET and gidx not in live_gen_idxs:
+                del ev_map[k]
+                ledger_dirty = True
+
+        for ev in ev_list:
             ekey = f"{conv_key}:{ev[0]}"
             if ekey not in ev_map:
-                if first_init:
-                    ev_map[ekey] = UNASSIGNED_ACCOUNT
-                else:
-                    ev_map[ekey] = active if active else UNASSIGNED_ACCOUNT
+                # Attribute to active Google account when signed in (and Relay mode is OFF);
+                # otherwise record under UNASSIGNED_ACCOUNT (Relay / API).
+                ev_map[ekey] = active if active else UNASSIGNED_ACCOUNT
                 ledger_dirty = True
 
     if cache_dirty:
@@ -356,8 +507,8 @@ def load_pricing(pricing_file: str | None) -> list[dict]:
     return rules
 
 
-def resolve_pricing(slug: str, rules: list[dict]) -> dict:
-    s = (slug or "").strip().lower()
+def resolve_pricing(slug: str, rules: list[dict], aliases: dict[str, tuple[str, str]] | None = None) -> dict:
+    s = normalize_model_slug(slug, aliases)
     fallback = None
     best = None
     for r in rules:
@@ -441,25 +592,43 @@ def extract_conversation_title(conn: sqlite3.Connection) -> str:
     return first_line
 
 
-def parse_db_events(db_path: Path) -> dict:
+def _extract_step_completion_ts(md: Msg) -> int:
+    """Return the latest valid timestamp on a step metadata message (preferring completion over creation)."""
+    best = 0
+    for fn in (7, 8, 32, 6, 1):
+        ts_msg = md.msg(fn)
+        if ts_msg is not None:
+            sec = ts_msg.int(1)
+            if 1_600_000_000 < sec < 4_100_000_000 and sec > best:
+                best = sec
+    return best
+
+
+def parse_db_events(db_path: Path, aliases: dict[str, tuple[str, str]] | None = None) -> dict:
     """Parse all generation usage events from a single conversation .db file."""
+    lookup = aliases if aliases is not None else BUILTIN_MODEL_ALIASES
     uri = "file:" + db_path.as_posix() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
     try:
         step_ts: dict[int, int] = {}
-        for sidx, sm in conn.execute("SELECT idx, metadata FROM steps"):
-            if not sm:
+        step_usage_rows: list[tuple[int, int, Msg]] = []
+        for sidx, stype, sm, sp in conn.execute("SELECT idx, step_type, metadata, step_payload FROM steps ORDER BY idx ASC"):
+            md = Msg(sm) if sm else (Msg(sp).msg(5) if sp else None)
+            if md is None:
                 continue
-            m = Msg(sm)
-            ts_msg = m.msg(1)
-            if ts_msg is not None:
-                sec = ts_msg.int(1)
-                if sec > 1_600_000_000:
-                    step_ts[sidx] = sec
+            sec = _extract_step_completion_ts(md)
+            if sec > 0:
+                step_ts[sidx] = sec
+            if stype == 15 and md.has(9):
+                u9 = md.msg(9)
+                if u9 is not None:
+                    step_usage_rows.append((int(sidx), sec, u9))
 
         title = extract_conversation_title(conn)
         fallback_ts = int(db_path.stat().st_mtime)
         events: list[list] = []
+        max_covered_step = -1
+        all_have_spans = True
 
         for gen_idx, data in conn.execute("SELECT idx, data FROM gen_metadata ORDER BY idx ASC"):
             if not data:
@@ -472,6 +641,7 @@ def parse_db_events(db_path: Path) -> dict:
             if usage is None:
                 continue
 
+            enum_id = usage.int(1)
             input_tok = usage.int(2)
             output_tok = usage.int(3)
             cache_write_tok = usage.int(4)
@@ -488,17 +658,10 @@ def parse_db_events(db_path: Path) -> dict:
             planner = m.msg(3)
             planner_slug = planner.str(28) if planner is not None else ""
             resp_model = chat.str(19)
-            display_name = chat.str(21)
-
-            # In Orchestrator sessions, planner_slug stays on the orchestrator wrapper while
-            # resp_model records the actual model (e.g. Neon/Carbon planner vs Hydrogen executor)
-            # that executed this specific generation turn.
-            if resp_model and ("orchestrator" in planner_slug.lower() or not planner_slug):
-                raw_slug = resp_model
-            else:
-                raw_slug = planner_slug or resp_model or slug_from_display(display_name)
-            if not display_name:
-                display_name = model_label(raw_slug) if raw_slug else "Unknown Model"
+            raw_display = chat.str(21)
+            raw_slug, display_name = resolve_model_identity(
+                planner_slug, resp_model, raw_display, enum_id=enum_id, aliases=lookup
+            )
 
             ts = 0
             if m.has(2):
@@ -508,11 +671,18 @@ def parse_db_events(db_path: Path) -> dict:
                         step_idxs.extend(unpack_varints(raw))
                     elif isinstance(raw, int):
                         step_idxs.append(raw)
-                # Prefer the latest step index in the generation span (completion timestamp).
-                for si in reversed(step_idxs):
-                    if si in step_ts:
+                if step_idxs:
+                    max_s = max(step_idxs)
+                    if max_s > max_covered_step:
+                        max_covered_step = max_s
+                else:
+                    all_have_spans = False
+                # Prefer the latest completion timestamp across all steps in the generation span.
+                for si in step_idxs:
+                    if si in step_ts and step_ts[si] > ts:
                         ts = step_ts[si]
-                        break
+            else:
+                all_have_spans = False
             if ts == 0:
                 ts = events[-1][1] if events else fallback_ts
 
@@ -529,6 +699,39 @@ def parse_db_events(db_path: Path) -> dict:
                 int(thinking_tok),
                 int(response_tok),
             ])
+
+        # Fallback to steps.metadata.model_usage (field 9) when gen_metadata is empty
+        # or has trailing completed turns not yet flushed to gen_metadata.
+        if step_usage_rows and (not events or (all_have_spans and max_covered_step >= 0)):
+            cutoff = -1 if not events else max_covered_step
+            for sidx, s_ts, u9 in step_usage_rows:
+                if sidx <= cutoff:
+                    continue
+                in_tok = u9.int(2)
+                out_tok = u9.int(3)
+                cw_tok = u9.int(4)
+                cr_tok = u9.int(5)
+                think_tok = u9.int(9)
+                resp_tok = u9.int(10)
+                if in_tok == 0 and out_tok == 0 and cr_tok == 0 and cw_tok == 0:
+                    continue
+                if resp_tok == 0 and out_tok > 0:
+                    resp_tok = max(0, out_tok - think_tok)
+                enum_id = u9.int(1)
+                slug, disp = resolve_model_identity("", "", "", enum_id=enum_id, aliases=lookup)
+                ev_ts = s_ts if s_ts > 0 else (events[-1][1] if events else fallback_ts)
+                events.append([
+                    STEP_FALLBACK_IDX_OFFSET + sidx,
+                    int(ev_ts),
+                    slug,
+                    disp,
+                    int(in_tok),
+                    int(cr_tok),
+                    int(cw_tok),
+                    int(out_tok),
+                    int(think_tok),
+                    int(resp_tok),
+                ])
     finally:
         conn.close()
 
@@ -722,8 +925,10 @@ def aggregate_session(
     ledger: dict | None = None,
     account_mode: str = "combined",
     account_filter: str | None = None,
+    catalog_file: str | Path | None = None,
 ) -> dict:
-    parsed = parse_db_events(db_path)
+    aliases = load_model_catalog(catalog_file)
+    parsed = parse_db_events(db_path, aliases=aliases)
     events = parsed["events"]
     conv_id = db_path.stem
     summary = empty_bucket()
@@ -746,7 +951,7 @@ def aggregate_session(
         if ts > updated_at:
             updated_at = ts
 
-        pricing = resolve_pricing(slug, rules)
+        pricing = resolve_pricing(slug, rules, aliases)
         cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
         add_to_bucket(summary, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
 
@@ -812,7 +1017,7 @@ def aggregate_session(
                     ]
                 else:
                     try:
-                        m_parsed = parse_db_events(mp)
+                        m_parsed = parse_db_events(mp, aliases=aliases)
                     except (sqlite3.Error, OSError):
                         continue
                     m_events = [
@@ -823,7 +1028,7 @@ def aggregate_session(
                     m_model_names: list[str] = []
                     for ev in m_events:
                         _, _, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
-                        pricing = resolve_pricing(slug, rules)
+                        pricing = resolve_pricing(slug, rules, aliases)
                         cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
                         add_to_bucket(mb_total, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
                         mkey = disp or slug or "Unknown Model"
@@ -834,7 +1039,7 @@ def aggregate_session(
 
                 for ev in m_events:
                     _, _, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
-                    pricing = resolve_pricing(slug, rules)
+                    pricing = resolve_pricing(slug, rules, aliases)
                     cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
                     add_to_bucket(swarm_summary, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
                     mkey = disp or slug or "Unknown Model"
@@ -961,7 +1166,9 @@ def aggregate_history(
     account_mode: str = "combined",
     account_filter: str | None = None,
     extra_dirs: list[Path] | None = None,
+    catalog_file: str | Path | None = None,
 ) -> dict:
+    aliases = load_model_catalog(catalog_file)
     start_ts, end_ts, start_iso, end_iso = resolve_date_range(range_name, start_str, end_str)
     disk_cache = load_disk_cache(cache_path)
     cached_files: dict = disk_cache["files"]
@@ -990,7 +1197,7 @@ def aggregate_history(
         entry = cached_files.get(cache_key)
         if entry is None or entry.get("stamp") != stamp:
             try:
-                parsed = parse_db_events(db_path)
+                parsed = parse_db_events(db_path, aliases=aliases)
             except (sqlite3.Error, OSError):
                 continue
             entry = {"stamp": stamp, "source": tag, "title": parsed["title"], "events": parsed["events"]}
@@ -1011,7 +1218,7 @@ def aggregate_history(
             if not matches_account_filter(ev_acc, account_mode, account_filter):
                 continue
 
-            pricing = resolve_pricing(slug, rules)
+            pricing = resolve_pricing(slug, rules, aliases)
             cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
 
             add_to_bucket(summary, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
@@ -1121,6 +1328,7 @@ def load_all_cached_events(
     conv_dir: Path,
     cache_path: Path | None,
     extra_dirs: list[Path] | None = None,
+    aliases: dict[str, tuple[str, str]] | None = None,
 ) -> tuple[list[tuple[str, list]], int]:
     """Load all (conv_key, event) pairs across primary and extra conversation DBs using the incremental disk cache."""
     disk_cache = load_disk_cache(cache_path)
@@ -1139,7 +1347,7 @@ def load_all_cached_events(
         entry = cached_files.get(cache_key)
         if entry is None or entry.get("stamp") != stamp:
             try:
-                parsed = parse_db_events(db_path)
+                parsed = parse_db_events(db_path, aliases=aliases)
             except (sqlite3.Error, OSError):
                 continue
             entry = {"stamp": stamp, "source": tag, "title": parsed["title"], "events": parsed["events"]}
@@ -1159,11 +1367,37 @@ def _norm_model_key(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", (s or "").strip().lower()).strip("-")
 
 
-def _event_matches_prefixes(slug: str, disp: str, norm_prefixes: list[str]) -> bool:
+THIRD_PARTY_TOKEN_RE = re.compile(
+    r"(?:^|-)(?:3p|claude|opus|sonnet|haiku|anthropic|gpt-oss|openai|gpt-4\w*|gpt-5\w*|model-placeholder-m40[0-5])(?:$|-)"
+)
+
+
+def is_third_party_model(slug: str, disp: str, aliases: dict[str, tuple[str, str]] | None = None) -> bool:
+    """Return True if the model belongs to Antigravity's Claude / GPT-OSS 3P quota pool."""
+    canon = normalize_model_slug(slug, aliases)
+    for candidate in (canon, slug, disp):
+        nk = _norm_model_key(candidate)
+        if nk and THIRD_PARTY_TOKEN_RE.search(nk):
+            return True
+    return False
+
+
+def _event_matches_prefixes(
+    slug: str,
+    disp: str,
+    norm_prefixes: list[str],
+    aliases: dict[str, tuple[str, str]] | None = None,
+) -> bool:
     if not norm_prefixes:
         return True
-    ns = _norm_model_key(slug)
+    canon = normalize_model_slug(slug, aliases)
+    ns = _norm_model_key(canon or slug)
     nd = _norm_model_key(disp)
+    if ("claude" in norm_prefixes or "gpt-oss" in norm_prefixes) and is_third_party_model(canon or slug, disp, aliases):
+        if "claude" in norm_prefixes and re.search(r"(?:^|-)(?:claude|opus|sonnet|haiku|anthropic)(?:$|-)", f"{ns}-{nd}"):
+            return True
+        if "gpt-oss" in norm_prefixes and re.search(r"(?:^|-)(?:gpt-oss|openai|gpt)(?:$|-)", f"{ns}-{nd}"):
+            return True
     for p in norm_prefixes:
         if not p:
             continue
@@ -1184,10 +1418,12 @@ def aggregate_quota_windows(
     account_mode: str = "combined",
     account_filter: str | None = None,
     extra_dirs: list[Path] | None = None,
+    catalog_file: str | Path | None = None,
 ) -> dict:
     """Compute spent USD and estimated quota limit for 5h / 1week windows and model pools."""
     now = int(now_ts if now_ts is not None else datetime.now().timestamp())
-    all_events, total_dbs = load_all_cached_events(conv_dir, cache_path, extra_dirs=extra_dirs)
+    aliases = load_model_catalog(catalog_file)
+    all_events, total_dbs = load_all_cached_events(conv_dir, cache_path, extra_dirs=extra_dirs, aliases=aliases)
 
     results: dict[str, dict] = {}
     for spec in windows_spec:
@@ -1202,6 +1438,7 @@ def aggregate_quota_windows(
         raw_base_pct = spec.get("baseline_pct")
         baseline_pct = float(raw_base_pct) if raw_base_pct is not None else None
         source = str(spec.get("source") or "rolling")
+        pool = str(spec.get("pool") or "").strip().lower()
         raw_prefixes = spec.get("model_prefixes")
         norm_prefixes = [_norm_model_key(p) for p in raw_prefixes if p] if isinstance(raw_prefixes, list) else []
         raw_excludes = spec.get("exclude_prefixes")
@@ -1226,6 +1463,10 @@ def aggregate_quota_windows(
             last_reset = min_start_ts
             early_reset = True
 
+        # Allow a 10s grace buffer on anchored window starts (when not an early reset) so the
+        # triggering generation turn isn't dropped by 1-3s client/server clock skew or RTT.
+        window_start_cutoff = (last_reset - 10) if (anchored and not early_reset) else last_reset
+
         raw_used = spec.get("used_pct")
         used_pct = None
         if raw_used is not None:
@@ -1243,16 +1484,23 @@ def aggregate_quota_windows(
 
         for cid, ev in all_events:
             gen_idx, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
-            if ts < last_reset or ts > now:
+            if ts < window_start_cutoff or ts > now + 10:
                 continue
             ev_acc = event_account(ledger, cid, gen_idx)
             if not matches_account_filter(ev_acc, account_mode, account_filter):
                 continue
-            if norm_prefixes and not _event_matches_prefixes(slug, disp, norm_prefixes):
-                continue
-            if norm_excludes and _event_matches_prefixes(slug, disp, norm_excludes):
-                continue
-            pricing = resolve_pricing(slug, rules)
+            if pool in ("claude", "3p"):
+                if not is_third_party_model(slug, disp, aliases):
+                    continue
+            elif pool == "gemini":
+                if is_third_party_model(slug, disp, aliases):
+                    continue
+            else:
+                if norm_prefixes and not _event_matches_prefixes(slug, disp, norm_prefixes, aliases):
+                    continue
+                if norm_excludes and _event_matches_prefixes(slug, disp, norm_excludes, aliases):
+                    continue
+            pricing = resolve_pricing(slug, rules, aliases)
             cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
             add_to_bucket(bucket, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
             if first_ev_ts == 0 or ts < first_ev_ts:
@@ -1365,6 +1613,7 @@ def main() -> None:
     parser.add_argument("--end", default=None, help="Custom end date YYYY-MM-DD")
     parser.add_argument("--windows-json", default=None, help="JSON list of quota window specs (for quota mode)")
     parser.add_argument("--pricing-file", default=None, help="Path to user pricing overrides JSON")
+    parser.add_argument("--model-catalog", default=None, help="Path to live model-catalog.json from Language Server")
     parser.add_argument("--cache-file", default=None, help="Path to parsed DB cache JSON")
     parser.add_argument("--ledger-file", default=None, help="Path to account attribution ledger JSON")
     parser.add_argument("--account-mode", default="combined", choices=("combined", "account"))
@@ -1381,6 +1630,7 @@ def main() -> None:
     conv_dir = Path(args.conversations_dir).expanduser() if args.conversations_dir else (Path.home() / ".gemini" / "antigravity" / "conversations")
     extra_dirs = [Path(p).expanduser() for p in (args.extra_conversations_dir or []) if p]
     cache_path = Path(args.cache_file).expanduser() if args.cache_file else None
+    catalog_path = Path(args.model_catalog).expanduser() if args.model_catalog else None
 
     if args.mode == "pricing":
         print(json.dumps({"rules": rules, "defaults": DEFAULT_PRICING}))
@@ -1396,6 +1646,7 @@ def main() -> None:
             account_plan=args.account_plan,
             account_tier=args.account_tier,
             extra_dirs=extra_dirs,
+            catalog_file=catalog_path,
         )
         print(json.dumps(result))
         return
@@ -1424,6 +1675,7 @@ def main() -> None:
             ledger=ledger,
             account_mode=args.account_mode,
             account_filter=args.account_filter,
+            catalog_file=catalog_path,
         )
         print(json.dumps(result))
         return
@@ -1446,6 +1698,7 @@ def main() -> None:
             account_mode=args.account_mode,
             account_filter=args.account_filter,
             extra_dirs=extra_dirs,
+            catalog_file=catalog_path,
         )
         print(json.dumps(result))
         return
@@ -1461,6 +1714,7 @@ def main() -> None:
         account_mode=args.account_mode,
         account_filter=args.account_filter,
         extra_dirs=extra_dirs,
+        catalog_file=catalog_path,
     )
     print(json.dumps(result))
 

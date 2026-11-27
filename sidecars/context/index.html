@@ -125,7 +125,7 @@
     flex: 1; min-width: 110px; font: inherit; font-size: 11.5px; color: var(--fg);
     background: var(--card); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px;
   }
-  .qtag.q-snap { color: var(--c-custom); border-color: color-mix(in srgb, var(--c-custom) 45%, transparent); } }
+  .qtag.q-snap { color: var(--c-custom); border-color: color-mix(in srgb, var(--c-custom) 45%, transparent); }
   .qtag.q-early { color: var(--c-agent); border-color: color-mix(in srgb, var(--c-agent) 45%, transparent); }
   .nav-right { display: flex; align-items: center; gap: 4px; }
   .tabs {
@@ -435,7 +435,9 @@
       quota1w: '1 周限额',
       quotaStrip5h: '5h 预估额度',
       quotaStrip1w: '1周 预估额度',
-      quotaStripTitle: '点击查看 5h / 1周限额与校准设置',
+      claudeStrip5h: 'Claude 5h 额度',
+      claudeStrip1w: 'Claude 1周额度',
+      quotaStripTitle: '点击查看 Gemini 与 Claude/GPT 双池 5h / 1周限额',
       srcLive: '实时同步',
       srcSnapshot: '离线快照',
       srcManual: '手动校准',
@@ -482,6 +484,7 @@
       resetCountdown: (s) => `距重置 ${s}`,
       resetSpan: (a, b) => `倒推上次重置 ${a} → 下次重置 ${b}`,
       rollingSpan: (a) => `滚动统计自 ${a}（未获取到重置时间）`,
+      idlePoolSpan: '当前周期未使用（首次调用后开启重置倒计时）',
       paceTip: (u, e) => `已用 ${u}% · 时间进度 ${e}%`,
       calibrate: '校准',
       cancel: '取消',
@@ -645,7 +648,9 @@
       quota1w: '1-Week Quota',
       quotaStrip5h: '5h Est. Quota',
       quotaStrip1w: '1w Est. Quota',
-      quotaStripTitle: 'Click for 5h / 1-week quota details & calibration',
+      claudeStrip5h: 'Claude 5h Quota',
+      claudeStrip1w: 'Claude 1w Quota',
+      quotaStripTitle: 'Click for Gemini & Claude/GPT 5h / 1-week quota details',
       srcLive: 'Live',
       srcSnapshot: 'Snapshot',
       srcManual: 'Manual',
@@ -692,6 +697,7 @@
       resetCountdown: (s) => `Resets in ${s}`,
       resetSpan: (a, b) => `Last reset ${a} → Next ${b}`,
       rollingSpan: (a) => `Rolling since ${a} (no reset time)`,
+      idlePoolSpan: 'Unused this cycle (reset timer starts on first call)',
       paceTip: (u, e) => `Used ${u}% · Time elapsed ${e}%`,
       calibrate: 'Calibrate',
       cancel: 'Cancel',
@@ -1281,8 +1287,13 @@
   function quotaSummaryStrip() {
     const t = L();
     if (!quotaData || quotaData.error || !quotaData.windows) return '';
-    const w5 = quotaData.windows['5h'];
-    const w1 = quotaData.windows['1w'];
+    const activeModelStr = `${report?.model_id || ''} ${report?.model || ''}`;
+    const isClaudeSession = /(?:claude|opus|sonnet|haiku|gpt-oss|openai)/i.test(activeModelStr);
+    const claudeGrp = (quotaData.groups || []).find((g) => g.id === 'claude');
+    const w5 = (isClaudeSession && claudeGrp?.w5) ? claudeGrp.w5 : quotaData.windows['5h'];
+    const w1 = (isClaudeSession && claudeGrp?.w1) ? claudeGrp.w1 : quotaData.windows['1w'];
+    const lbl5 = (isClaudeSession && claudeGrp?.w5) ? t.claudeStrip5h : t.quotaStrip5h;
+    const lbl1 = (isClaudeSession && claudeGrp?.w1) ? t.claudeStrip1w : t.quotaStrip1w;
     if (!w5 && !w1) return '';
     const renderMini = (w, label) => {
       if (!w) return '';
@@ -1290,9 +1301,10 @@
       const valText = w.est_total_usd != null
         ? `${fmtUsd(w.spent_usd)} / ${fmtUsd(w.est_total_usd)}`
         : fmtUsd(w.spent_usd);
+      const srcBadge = w.source === 'live' ? t.srcLive : w.source === 'snapshot' ? t.srcSnapshot : t.srcRolling;
       const subText = w.remaining_sec != null
         ? `${pctText} · ${t.resetCountdown(fmtCountdown(w.remaining_sec))}`
-        : `${pctText} · ${t.srcRolling}`;
+        : `${pctText} · ${srcBadge}`;
       return `
         <div>
           <div class="k">${esc(label)}</div>
@@ -1302,8 +1314,8 @@
     };
     return `
       <div class="strip strip-2" id="jump-quota" title="${esc(t.quotaStripTitle)}">
-        ${renderMini(w5, t.quotaStrip5h)}
-        ${renderMini(w1, t.quotaStrip1w)}
+        ${renderMini(w5, lbl5)}
+        ${renderMini(w1, lbl1)}
       </div>`;
   }
 
@@ -1658,7 +1670,13 @@
             ? `<div class="green" style="font-size:11px;margin-top:4px">${esc(t.paceHealthy)}</div>`
             : '')}
         <div class="qmeta num">
-          <span>${esc(w.anchored ? t.resetSpan(fmtDateTime(w.last_reset_ts), fmtDateTime(w.next_reset_ts)) : t.rollingSpan(fmtDateTime(w.last_reset_ts)))}</span>
+          <span>${esc(
+            w.anchored
+              ? t.resetSpan(fmtDateTime(w.last_reset_ts), fmtDateTime(w.next_reset_ts))
+              : ((w.source === 'live' || w.source === 'snapshot') && w.used_pct === 0
+                ? t.idlePoolSpan
+                : t.rollingSpan(fmtDateTime(w.last_reset_ts)))
+          )}</span>
           ${w.remaining_sec != null ? `<span>${esc(t.resetCountdown(fmtCountdown(w.remaining_sec)))}</span>` : ''}
         </div>
         <div class="qmeta num" style="border-top:0;padding-top:2px;margin-top:2px">
