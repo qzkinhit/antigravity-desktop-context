@@ -1476,6 +1476,8 @@ def aggregate_quota_windows(
                 used_pct = None
 
         bucket = empty_bucket()
+        cli_calls = 0
+        cli_cost_usd = 0.0
         post_base_cost = 0.0
         pre_base_cost = 0.0
         first_ev_ts = 0
@@ -1503,6 +1505,9 @@ def aggregate_quota_windows(
             pricing = resolve_pricing(slug, rules, aliases)
             cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
             add_to_bucket(bucket, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
+            if cid.startswith("cli:"):
+                cli_calls += 1
+                cli_cost_usd += cost
             if first_ev_ts == 0 or ts < first_ev_ts:
                 first_ev_ts = ts
             if ts > last_ev_ts:
@@ -1580,6 +1585,8 @@ def aggregate_quota_windows(
             "used_pct": round(used_pct, 2) if used_pct is not None else None,
             "remaining_pct": round(100.0 - used_pct, 2) if used_pct is not None else None,
             "spent_usd": spent_usd,
+            "cli_calls": cli_calls,
+            "cli_cost_usd": round(cli_cost_usd, 6),
             "est_total_usd": est_total_usd,
             "est_remaining_usd": est_remaining_usd,
             "low_confidence": low_confidence,

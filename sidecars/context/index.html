@@ -454,8 +454,9 @@
       title: '上下文与用量统计',
       tabContext: '上下文',
       tabSession: '当前会话',
-      tabQuota: '限额',
+      tabQuota: '限额进度统计',
       tabHistory: '历史会话统计',
+      tabConversations: '热门会话',
       ratesBtn: '费率 $',
       ratesTitle: '配置每百万 Token 美元单价',
       langSwitch: 'EN',
@@ -580,6 +581,10 @@
       swarmStripSub: (n, selfUsd) => `Swarm ${n} 成员 · 当前 ${selfUsd}`,
       swarmMetering: 'Swarm 合计 Token 计量',
       callsCount: (n) => `${n} 次调用`,
+      inclCliCalls: (n, v) => `含 CLI ${n} 次 (${v})`,
+      sortCost: '按费用',
+      sortRecent: '按最近',
+      jumpToConvsTip: '点击查看区间内全部热门会话并一键跳转',
       estCost: '估算费用',
       totalEstCost: '区间估算费用',
       savedViaCache: (v) => `缓存节省 ${v}`,
@@ -672,8 +677,9 @@
       title: 'Context & Usage',
       tabContext: 'Context',
       tabSession: 'Current Session',
-      tabQuota: 'Quota',
-      tabHistory: 'Session History',
+      tabQuota: 'Quota Progress',
+      tabHistory: 'History Stats',
+      tabConversations: 'Top Sessions',
       ratesBtn: 'Rates $',
       ratesTitle: 'Configure USD per 1M token pricing',
       langSwitch: '中',
@@ -798,6 +804,10 @@
       swarmStripSub: (n, selfUsd) => `Swarm ${n} · Here ${selfUsd}`,
       swarmMetering: 'Swarm Token Metering',
       callsCount: (n) => `${n} calls`,
+      inclCliCalls: (n, v) => `incl. ${n} CLI (${v})`,
+      sortCost: 'By Cost',
+      sortRecent: 'Recent',
+      jumpToConvsTip: 'Click to browse & jump to conversations in this range',
       estCost: 'Est. Cost',
       totalEstCost: 'Total Est. Cost',
       savedViaCache: (v) => `Saved ${v} via cache`,
@@ -927,6 +937,7 @@
   let historyRange = '7d';   // 'today' | '7d' | '30d' | 'all' | 'custom'
   let historySearch = '';
   let historySourceFilter = 'all'; // 'all' | 'app' | 'cli'
+  let convSort = 'cost';     // 'cost' | 'recent'
   let customStart = '';
   let customEnd = '';
   let chartMetric = 'cost';  // 'cost' | 'tokens' | 'cache'
@@ -1143,6 +1154,7 @@
           <button class="tab${activeTab === 'session' ? ' active' : ''}" data-tab="session">${esc(t.tabSession)}</button>
           <button class="tab${activeTab === 'quota' ? ' active' : ''}" data-tab="quota">${esc(t.tabQuota)}</button>
           <button class="tab${activeTab === 'history' ? ' active' : ''}" data-tab="history">${esc(t.tabHistory)}</button>
+          <button class="tab${activeTab === 'conversations' ? ' active' : ''}" data-tab="conversations">${esc(t.tabConversations)}</button>
         </div>
         <div class="nav-right">
           <button class="${activeTab === 'pricing' ? 'active-pill' : ''}" data-tab="pricing" title="${esc(t.ratesTitle)}">${esc(t.ratesBtn)}</button>
@@ -1554,7 +1566,7 @@
       </section>`;
   }
 
-  function renderHistoryView() {
+  function renderRangeControls(showCsv = false) {
     const t = L();
     const rangePills = [
       ['today', t.rangeToday],
@@ -1563,14 +1575,13 @@
       ['all', t.rangeAll],
       ['custom', t.rangeCustom],
     ];
-
-    const controls = `
+    return `
       <div class="controls">
         <div class="pills">
           ${rangePills.map(([id, label]) => `<button class="pill${historyRange === id ? ' active-pill' : ''}" data-range="${id}">${esc(label)}</button>`).join('')}
         </div>
         <div style="display:flex;gap:4px">
-          ${historyData && !historyData.error && historyData.summary?.calls > 0 ? `<button id="export-csv" title="${esc(t.exportTitle)}">${esc(t.exportCsv)}</button>` : ''}
+          ${showCsv && historyData && !historyData.error && historyData.summary?.calls > 0 ? `<button id="export-csv" title="${esc(t.exportTitle)}">${esc(t.exportCsv)}</button>` : ''}
           <button id="refresh-history" title="${esc(t.refreshHistory)}">↻</button>
         </div>
       </div>
@@ -1581,20 +1592,16 @@
           <input type="date" id="custom-end" value="${esc(customEnd || isoToday(0))}">
           <button class="primary" id="apply-custom">${esc(t.apply)}</button>
         </div>` : ''}`;
+  }
+
+  function renderHistoryView() {
+    const t = L();
+    const controls = renderRangeControls(true);
 
     if (!historyData) return `${controls}<p class="empty">${esc(t.loadingHistory)}</p>`;
     if (historyData.error) return `${controls}<p class="empty">${esc(t.historyFailed)}${esc(historyData.message || historyData.error)}</p>`;
 
     const s = historyData.summary;
-    const rawConvs = historyData.conversations || [];
-    const hasCli = rawConvs.some((c) => c.source === 'cli');
-    const qLower = historySearch.trim().toLowerCase();
-    const convs = rawConvs.filter((c) => {
-      if (historySourceFilter === 'app' && c.source === 'cli') return false;
-      if (historySourceFilter === 'cli' && c.source !== 'cli') return false;
-      if (qLower && !String(c.title || '').toLowerCase().includes(qLower) && !String(c.conversation_id || '').toLowerCase().includes(qLower)) return false;
-      return true;
-    });
     const spanLabel = historyData.start && historyData.end ? `${historyData.start} ~ ${historyData.end}` : t.noActivityRange;
     const timeStr = new Date(historyData.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -1616,8 +1623,8 @@
           <div class="v num">${fmtTok(s.total_tokens)}</div>
           <div class="s num">${esc(t.inOutSub(fmtTok(s.total_input_tokens), fmtTok(s.output_tokens)))}</div>
         </div>
-        <div class="kpi">
-          <div class="k"><span>${esc(t.activity)}</span></div>
+        <div class="kpi" id="jump-conversations" style="cursor:pointer" title="${esc(t.jumpToConvsTip)}">
+          <div class="k"><span>${esc(t.activity)}</span><span class="dim">↗</span></div>
           <div class="v num">${s.calls.toLocaleString()}</div>
           <div class="s num">${esc(t.convsSub(s.conversations, s.total_databases))}</div>
         </div>
@@ -1626,24 +1633,60 @@
       ${tokenBreakdownSection(s, t.periodMetering)}
       ${accountMode === 'combined' ? accountsBreakdownSection(historyData.by_account) : ''}
       ${modelsSection(historyData.by_model)}
-      ${rawConvs.length ? `
-        <section>
-          <h2>${esc(t.topConversations)} <span class="hint">${esc(t.shownN(convs.length))}</span></h2>
-          <div class="conv-filter-bar">
-            <input type="text" class="conv-search" id="conv-search" value="${esc(historySearch)}" placeholder="${esc(t.searchConvsPlaceholder)}">
-            ${hasCli ? `
-              <div class="pills">
-                <button class="pill${historySourceFilter === 'all' ? ' active-pill' : ''}" data-src-filter="all">${esc(t.srcAll)}</button>
-                <button class="pill${historySourceFilter === 'app' ? ' active-pill' : ''}" data-src-filter="app">${esc(t.srcApp)}</button>
-                <button class="pill${historySourceFilter === 'cli' ? ' active-pill' : ''}" data-src-filter="cli">${esc(t.srcCli)}</button>
-              </div>` : ''}
+      ${s.calls <= 0 ? `<p class="empty">${esc(t.noUsageRange)}</p>` : ''}
+      <footer><span>${esc(spanLabel)}</span><span>${esc(t.updatedAt(timeStr))}</span></footer>`;
+  }
+
+  function renderConversationsView() {
+    const t = L();
+    const controls = renderRangeControls(false);
+
+    if (!historyData) return `${controls}<p class="empty">${esc(t.loadingHistory)}</p>`;
+    if (historyData.error) return `${controls}<p class="empty">${esc(t.historyFailed)}${esc(historyData.message || historyData.error)}</p>`;
+
+    const rawConvs = historyData.conversations || [];
+    const hasCli = rawConvs.some((c) => c.source === 'cli');
+    const qLower = historySearch.trim().toLowerCase();
+    const convs = rawConvs
+      .filter((c) => {
+        if (historySourceFilter === 'app' && c.source === 'cli') return false;
+        if (historySourceFilter === 'cli' && c.source !== 'cli') return false;
+        if (qLower && !String(c.title || '').toLowerCase().includes(qLower) && !String(c.conversation_id || '').toLowerCase().includes(qLower)) return false;
+        return true;
+      })
+      .slice()
+      .sort((a, b) => (convSort === 'recent' ? ((b.last_active || 0) - (a.last_active || 0)) : ((b.cost_usd || 0) - (a.cost_usd || 0))));
+
+    const spanLabel = historyData.start && historyData.end ? `${historyData.start} ~ ${historyData.end}` : t.noActivityRange;
+    const timeStr = new Date(historyData.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    return `
+      ${controls}
+      <div class="conv-filter-bar" style="margin-top:0;margin-bottom:8px">
+        <input type="text" class="conv-search" id="conv-search" value="${esc(historySearch)}" placeholder="${esc(t.searchConvsPlaceholder)}">
+        <div class="pills">
+          <button class="pill${convSort === 'cost' ? ' active-pill' : ''}" data-conv-sort="cost">${esc(t.sortCost)}</button>
+          <button class="pill${convSort === 'recent' ? ' active-pill' : ''}" data-conv-sort="recent">${esc(t.sortRecent)}</button>
+        </div>
+      </div>
+      ${hasCli ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+          <div class="pills">
+            <button class="pill${historySourceFilter === 'all' ? ' active-pill' : ''}" data-src-filter="all">${esc(t.srcAll)}</button>
+            <button class="pill${historySourceFilter === 'app' ? ' active-pill' : ''}" data-src-filter="app">${esc(t.srcApp)}</button>
+            <button class="pill${historySourceFilter === 'cli' ? ' active-pill' : ''}" data-src-filter="cli">${esc(t.srcCli)}</button>
           </div>
-          ${convs.slice(0, qLower ? 50 : 25).map((c) => {
+          <span class="dim num" style="font-size:11px">${esc(t.shownN(Math.min(convs.length, 60)))}</span>
+        </div>` : `<div style="display:flex;justify-content:flex-end;margin-bottom:4px"><span class="dim num" style="font-size:11px">${esc(t.shownN(Math.min(convs.length, 60)))}</span></div>`}
+      ${convs.length ? `
+        <div>
+          ${convs.slice(0, 60).map((c) => {
             const isCli = c.source === 'cli';
             const isCur = c.conversation_id === conversationId;
             const rowTip = isCli
               ? `${t.clickToCopyCli}: agy -r ${c.conversation_id}`
               : `${t.clickToOpenConv} (${c.conversation_id})`;
+            const lastStr = c.last_active ? `${fmtDateTime(c.last_active)} · ` : '';
             return `
             <div class="list-item clickable" data-open-conv="${esc(c.conversation_id)}" data-conv-src="${esc(c.source || 'app')}" role="button" tabindex="0" title="${esc(rowTip)}">
               <div class="list-top">
@@ -1651,12 +1694,12 @@
                 <span class="list-cost num">${fmtUsd(c.cost_usd)}</span>
               </div>
               <div class="list-sub num">
-                <span>${esc(t.callsCount(c.calls))} · ${fmtTok(c.total_tokens)} tok</span>
+                <span>${esc(lastStr)}${esc(t.callsCount(c.calls))} · ${fmtTok(c.total_tokens)} tok</span>
                 <span>${esc(t.cacheHitShort)} ${c.cache_hit_rate.toFixed(1)}% · <span class="green">-${fmtUsd(c.cache_savings_usd)}</span></span>
               </div>
             </div>`;
           }).join('')}
-        </section>` : `<p class="empty">${esc(t.noUsageRange)}</p>`}
+        </div>` : `<p class="empty">${esc(t.noUsageRange)}</p>`}
       <footer><span>${esc(spanLabel)}</span><span>${esc(t.updatedAt(timeStr))}</span></footer>`;
   }
 
@@ -1733,7 +1776,7 @@
           ${w.remaining_sec != null ? `<span>${esc(t.resetCountdown(fmtCountdown(w.remaining_sec)))}</span>` : ''}
         </div>
         <div class="qmeta num" style="border-top:0;padding-top:2px;margin-top:2px">
-          <span>${esc(t.callsCount(w.summary.calls))} · ${fmtTok(w.summary.total_tokens)} tok${w.burn_usd_per_hour > 0 ? ` · ${esc(t.burnRate(fmtUsd(w.burn_usd_per_hour)))}` : ''}</span>
+          <span>${esc(t.callsCount(w.summary.calls))}${w.cli_calls > 0 ? ` · ${esc(t.inclCliCalls(w.cli_calls, fmtUsd(w.cli_cost_usd)))}` : ''} · ${fmtTok(w.summary.total_tokens)} tok${w.burn_usd_per_hour > 0 ? ` · ${esc(t.burnRate(fmtUsd(w.burn_usd_per_hour)))}` : ''}</span>
           <span>${esc(t.cacheHitShort)} ${w.summary.cache_hit_rate.toFixed(1)}% · <span class="green">${w.summary.cache_savings_usd > 0 ? '-' : ''}${fmtUsd(w.summary.cache_savings_usd)}</span></span>
         </div>
         ${isEditing ? `
@@ -1878,11 +1921,11 @@
     const key = JSON.stringify({
       lang, activeTab, accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
       selectedAccount, claimingUnassigned, accountsSummary,
-      historyRange, historySearch, historySourceFilter, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
+      historyRange, historySearch, historySourceFilter, convSort, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
       report: activeTab === 'context' ? report : null,
       sessionData: (activeTab === 'context' || activeTab === 'session') ? sessionData : null,
       quotaData: (activeTab === 'context' || activeTab === 'quota') ? quotaData : null,
-      historyData: activeTab === 'history' ? historyData : null,
+      historyData: (activeTab === 'history' || activeTab === 'conversations') ? historyData : null,
       pricingLen: activeTab === 'pricing' ? pricingDraft.length : 0,
     });
     if (!force && key === lastRenderKey) return;
@@ -1893,6 +1936,7 @@
     else if (activeTab === 'session') body = renderSessionView();
     else if (activeTab === 'quota') body = renderQuotaView();
     else if (activeTab === 'history') body = renderHistoryView();
+    else if (activeTab === 'conversations') body = renderConversationsView();
     else body = renderPricingView();
 
     main.innerHTML = navBar() + accountBar() + body;
@@ -1910,7 +1954,7 @@
         pricingStatus = '';
         editingQuotaId = null;
         renderAll(true);
-        if (activeTab === 'history') fetchHistory();
+        if (activeTab === 'history' || activeTab === 'conversations') fetchHistory();
         if (activeTab === 'pricing') fetchPricing();
         if (activeTab === 'session') fetchSession();
         if (activeTab === 'quota') fetchQuota(false);
@@ -2192,6 +2236,22 @@
       });
     }
 
+    const jumpConvs = document.getElementById('jump-conversations');
+    if (jumpConvs) {
+      jumpConvs.addEventListener('click', () => {
+        activeTab = 'conversations';
+        renderAll(true);
+        if (!historyData) fetchHistory();
+      });
+    }
+
+    main.querySelectorAll('[data-conv-sort]').forEach((el) => {
+      el.addEventListener('click', () => {
+        convSort = el.getAttribute('data-conv-sort') || 'cost';
+        renderAll(true);
+      });
+    });
+
     main.querySelectorAll('[data-src-filter]').forEach((el) => {
       el.addEventListener('click', () => {
         historySourceFilter = el.getAttribute('data-src-filter') || 'all';
@@ -2393,7 +2453,7 @@
       fetchSession();
     } else if (activeTab === 'quota') {
       fetchQuota(false);
-    } else if (activeTab === 'history') {
+    } else if (activeTab === 'history' || activeTab === 'conversations') {
       fetchHistory();
     }
   }

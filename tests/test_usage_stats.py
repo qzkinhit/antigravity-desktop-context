@@ -154,6 +154,22 @@ class UsageStatsTest(unittest.TestCase):
         self.assertAlmostEqual(h_all["summary"]["cost_usd"], 7.00, places=4)
         self.assertEqual(len(h_all["by_account"]), 2)
 
+        # 4. Verify CLI usage is included in Quota Progress windows and surfaces cli_calls/cli_cost_usd
+        q_all = usage_stats.aggregate_quota_windows(
+            self.app_dir,
+            [{"id": "gemini-5h", "pool": "gemini", "duration_sec": 18000, "next_reset_ts": now + 3600, "used_pct": 14.0, "source": "live"}],
+            self.rules,
+            self.cache_file,
+            now_ts=now + 10,
+            ledger=ledger,
+            account_mode="combined",
+            extra_dirs=[self.cli_dir],
+        )
+        gw = q_all["windows"]["gemini-5h"]
+        self.assertAlmostEqual(gw["spent_usd"], 7.00, places=4)
+        self.assertEqual(gw["cli_calls"], 1)
+        self.assertAlmostEqual(gw["cli_cost_usd"], 4.00, places=4)
+
     def test_quota_delta_slope_and_early_reset(self):
         now = 1_750_010_000
         db = self.app_dir / "cccccccc-cccc-cccc-cccc-cccccccccccc.db"
