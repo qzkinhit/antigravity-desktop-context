@@ -320,6 +320,7 @@ async function syncAccountLedger(force = false) {
       '--account-name', stampEmail ? (live.account?.name || '') : '',
       '--account-plan', stampEmail ? (live.plan || '') : '',
       '--account-tier', stampEmail ? (live.account?.tier || '') : '',
+      '--relay-override', relayOverride ? '1' : '0',
     ];
     const out = await run(cmd, args, 30000);
     const parsed = JSON.parse(out);

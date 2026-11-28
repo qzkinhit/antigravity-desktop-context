@@ -282,6 +282,53 @@ class UsageStatsTest(unittest.TestCase):
         self.assertAlmostEqual(res["summary"]["cost_usd"], 4.00, places=4)
         self.assertEqual(res["by_model"][0]["display_name"], "Claude Opus 5.5 (Medium)")
 
+    def test_cli_multi_account_log_oauth_attribution(self):
+        """Even when Desktop is signed into acct_a, CLI sessions signed into acct_b & acct_c via OAuth logs isolate cleanly."""
+        now = 1_750_050_000
+        app_db = self.app_dir / "10000000-0000-0000-0000-000000000001.db"
+        cli_db_b = self.cli_dir / "20000000-0000-0000-0000-000000000002.db"
+        cli_db_c = self.cli_dir / "30000000-0000-0000-0000-000000000003.db"
+        make_db(app_db, [{"ts": now - 120, "planner": "gemini-4-hydrogen-medium", "in": 1_000_000}])   # $1.50
+        make_db(cli_db_b, [{"ts": now - 90, "planner": "gemini-4-neon-high", "in": 1_000_000}])        # $3.00
+        make_db(cli_db_c, [{"ts": now - 40, "planner": "gemini-4-carbon-high", "in": 1_000_000}])      # $4.00
+
+        cli_log_dir = self.cli_dir.parent / "log"
+        cli_log_dir.mkdir(parents=True, exist_ok=True)
+        (cli_log_dir / "cli-20250616_010000.log").write_text(
+            "I0616 01:00:01.000 1 server_oauth.go:226] OAuth: authenticated successfully as acct_b@example.com\n"
+            "I0616 01:00:02.000 1 server.go:1287] Starting conversation update stream for 20000000-0000-0000-0000-000000000002\n",
+            encoding="utf-8",
+        )
+        (cli_log_dir / "cli-20250616_011000.log").write_text(
+            "I0616 01:10:01.000 1 server_oauth.go:221] applyAuthResult: email=acct_c@example.com, authMethod=consumer\n"
+            "I0616 01:10:02.000 1 server.go:1901] Sending user message to conversation 30000000-0000-0000-0000-000000000003\n",
+            encoding="utf-8",
+        )
+
+        # Desktop is currently signed into acct_a@example.com while syncing!
+        s = usage_stats.sync_ledger(
+            self.app_dir, self.cache_file, self.ledger_file,
+            account_email="acct_a@example.com", now_ts=now, extra_dirs=[self.cli_dir],
+        )
+        emails_tracked = {a["email"]: a["calls"] for a in s["accounts"]}
+        self.assertEqual(emails_tracked["acct_a@example.com"], 1)
+        self.assertEqual(emails_tracked["acct_b@example.com"], 1)
+        self.assertEqual(emails_tracked["acct_c@example.com"], 1)
+
+        ledger = usage_stats.load_ledger(self.ledger_file)
+        spec_list = [{"id": "gemini-5h", "pool": "gemini", "duration_sec": 18000, "next_reset_ts": now + 3600, "used_pct": 10.0, "source": "live"}]
+        for em, expected_usd, expected_cli in [
+            ("acct_a@example.com", 1.50, 0),
+            ("acct_b@example.com", 3.00, 1),
+            ("acct_c@example.com", 4.00, 1),
+        ]:
+            q = usage_stats.aggregate_quota_windows(
+                self.app_dir, spec_list, self.rules, self.cache_file,
+                now_ts=now, ledger=ledger, account_mode="account", account_filter=em, extra_dirs=[self.cli_dir],
+            )
+            self.assertAlmostEqual(q["windows"]["gemini-5h"]["spent_usd"], expected_usd, places=4)
+            self.assertEqual(q["windows"]["gemini-5h"]["cli_calls"], expected_cli)
+
 
 if __name__ == "__main__":
     unittest.main()

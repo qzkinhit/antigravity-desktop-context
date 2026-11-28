@@ -290,6 +290,103 @@ def set_account_alias(ledger_path: Path | None, email: str, alias: str) -> dict:
     return summarize_ledger(ledger, target)
 
 
+CLI_OAUTH_RE = re.compile(
+    r"applyAuthResult:\s*email=([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+)"
+    r"|authenticated successfully as\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+)"
+)
+CLI_UUID_STR_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+CLI_LOG_NAME_RE = re.compile(r"^cli-(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.log$")
+
+
+def scan_cli_auth_logs(extra_dirs: list[Path] | None, known_cli_ids: set[str]) -> dict:
+    """Parse `antigravity-cli/log/cli-*.log` to map CLI conversations & time spans to their true OAuth account."""
+    conv_spans: dict[str, list[tuple[int, int, str]]] = {}
+    proc_spans: list[tuple[int, int, str]] = []
+    discovered_emails: dict[str, int] = {}
+    latest_email = ""
+    latest_ts = 0
+
+    for ed in extra_dirs or []:
+        log_dir = ed.parent / "log"
+        if not log_dir.is_dir():
+            continue
+        for lp in sorted(log_dir.glob("cli-*.log")):
+            try:
+                st = lp.stat()
+                if st.st_size > 8_000_000:
+                    continue
+                txt = lp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+
+            emails = [
+                (m.group(1) or m.group(2) or "").strip().lower()
+                for m in CLI_OAUTH_RE.finditer(txt)
+            ]
+            emails = [e for e in emails if e]
+            if not emails:
+                continue
+            em = emails[-1]
+
+            fm = CLI_LOG_NAME_RE.match(lp.name)
+            if fm:
+                try:
+                    start_ts = int(datetime(*[int(x) for x in fm.groups()]).timestamp())
+                except ValueError:
+                    start_ts = int(st.st_mtime)
+            else:
+                start_ts = int(st.st_mtime)
+            end_ts = max(start_ts, int(st.st_mtime))
+
+            proc_spans.append((start_ts, end_ts, em))
+            if end_ts >= latest_ts:
+                latest_ts = end_ts
+                latest_email = em
+            if end_ts > discovered_emails.get(em, 0):
+                discovered_emails[em] = end_ts
+
+            if known_cli_ids:
+                for raw_u in set(CLI_UUID_STR_RE.findall(txt)):
+                    cid = raw_u.lower()
+                    if cid in known_cli_ids:
+                        conv_spans.setdefault(cid, []).append((start_ts, end_ts, em))
+
+    return {
+        "conv_spans": conv_spans,
+        "proc_spans": proc_spans,
+        "emails": discovered_emails,
+        "latest_email": latest_email,
+        "latest_ts": latest_ts,
+    }
+
+
+def resolve_cli_event_account(
+    conv_id: str,
+    ev_ts: int,
+    cli_auth: dict,
+    fallback_email: str,
+) -> tuple[str, bool]:
+    """Return (resolved_email, is_exact_uuid_proof) for a `cli:` conversation event."""
+    cid = conv_id.lower()
+    cspans = cli_auth.get("conv_spans", {}).get(cid) or []
+    if cspans:
+        for s_ts, e_ts, em in reversed(cspans):
+            if s_ts - 60 <= ev_ts <= e_ts + 300:
+                return em, True
+        return cspans[-1][2], True
+
+    for s_ts, e_ts, em in reversed(cli_auth.get("proc_spans") or []):
+        if s_ts - 15 <= ev_ts <= e_ts + 90:
+            return em, False
+
+    latest_em = cli_auth.get("latest_email") or ""
+    latest_ts = int(cli_auth.get("latest_ts") or 0)
+    if latest_em and latest_ts > 0 and abs(ev_ts - latest_ts) <= 6 * 3600:
+        return latest_em, False
+
+    return (fallback_email if fallback_email else UNASSIGNED_ACCOUNT), False
+
+
 def sync_ledger(
     conv_dir: Path,
     cache_path: Path | None,
@@ -301,6 +398,7 @@ def sync_ledger(
     now_ts: int | None = None,
     extra_dirs: list[Path] | None = None,
     catalog_file: str | Path | None = None,
+    relay_override: bool = False,
 ) -> dict:
     """Incrementally stamp newly observed (conv_key, gen_idx) events with the active account."""
     now = int(now_ts if now_ts is not None else datetime.now().timestamp())
@@ -312,7 +410,7 @@ def sync_ledger(
     ledger = load_ledger(ledger_path)
     ledger_dirty = False
 
-    active = (account_email or "").strip().lower()
+    active = "" if relay_override else (account_email or "").strip().lower()
     if active:
         accs = ledger["accounts"]
         prev = accs.get(active)
@@ -339,6 +437,18 @@ def sync_ledger(
         ledger_dirty = True
 
     db_sources = collect_db_sources(conv_dir, extra_dirs)
+    known_cli_ids = {p.stem.lower() for _, tag, p in db_sources if tag == "cli"}
+    cli_auth = scan_cli_auth_logs(extra_dirs, known_cli_ids) if (known_cli_ids and not relay_override) else {}
+    for cli_em, cli_seen in (cli_auth.get("emails") or {}).items():
+        accs = ledger["accounts"]
+        prev_c = accs.get(cli_em)
+        if not isinstance(prev_c, dict):
+            accs[cli_em] = {"email": cli_em, "name": "", "alias": "", "plan": "", "tier": "", "first_seen": cli_seen, "last_seen": cli_seen}
+            ledger_dirty = True
+        elif cli_seen > int(prev_c.get("last_seen") or 0):
+            prev_c["last_seen"] = cli_seen
+            ledger_dirty = True
+
     live_cache_keys = {ck for ck, _, _ in db_sources}
     live_conv_keys = {(p.stem if tag == "app" else f"{tag}:{p.stem}") for _, tag, p in db_sources}
 
@@ -379,6 +489,12 @@ def sync_ledger(
 
         for ev in ev_list:
             ekey = f"{conv_key}:{ev[0]}"
+            if tag == "cli" and not relay_override and cli_auth:
+                resolved_em, exact_proof = resolve_cli_event_account(db_path.stem, int(ev[1]), cli_auth, active)
+                if ekey not in ev_map or (exact_proof and ev_map.get(ekey) != resolved_em):
+                    ev_map[ekey] = resolved_em
+                    ledger_dirty = True
+                continue
             if ekey not in ev_map:
                 # Attribute to active Google account when signed in (and Relay mode is OFF);
                 # otherwise record under UNASSIGNED_ACCOUNT (Relay / API).
@@ -1630,6 +1746,7 @@ def main() -> None:
     parser.add_argument("--account-alias", default="", help="User-defined nickname for an account")
     parser.add_argument("--account-plan", default="", help="Currently active account plan name")
     parser.add_argument("--account-tier", default="", help="Currently active account tier name")
+    parser.add_argument("--relay-override", default="0", help="1 when Relay/API mode is forced ON")
     args = parser.parse_args()
 
     rules = load_pricing(args.pricing_file)
@@ -1654,6 +1771,7 @@ def main() -> None:
             account_tier=args.account_tier,
             extra_dirs=extra_dirs,
             catalog_file=catalog_path,
+            relay_override=str(args.relay_override).strip() in ("1", "true", "yes"),
         )
         print(json.dumps(result))
         return
