@@ -1320,7 +1320,7 @@ def aggregate_history(
         "daily": daily_list,
         "by_model": models_list,
         "by_account": accounts_breakdown,
-        "conversations": conv_rows[:25],
+        "conversations": conv_rows[:100],
     }
 
 

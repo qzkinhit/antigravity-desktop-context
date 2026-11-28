@@ -21,7 +21,7 @@ Based on [`dimitr-io/antigravity-desktop-context`](https://github.com/dimitr-io/
   - **Turn-level Orchestrator pricing**: Bills Planner turns (Neon / Carbon / Argon) and Executor turns (`gemini-flash-worker` / Hydrogen) at their true per-turn model rates instead of flat wrapper fallbacks, using completion-step timestamps for exact window boundary attribution.
   - **Unified Desktop + `agy` CLI scanning**: Automatically includes `~/.gemini/antigravity-cli/conversations` (badged `CLI`) alongside Desktop conversations so shared account quotas aren't undercounted.
   - **Surprise early-reset detection & marginal delta slope (`提前重置` + `增量校准`)**: Detects spontaneous global quota resets (`used_pct` drops mid-cycle) to trim stale pre-reset spend, switches to marginal delta slope (`Δspent / Δ%`) when prior off-device usage existed, and shows live burn rate (`$/h`) and exhaustion forecasts.
-- **History Search, App/CLI Filter & CSV Export**: Filter top conversations by keyword or surface (`App` / `CLI`), export breakdowns to UTF-8 CSV, and switch between **中文 / English** live.
+- **History Search, One-Click Conversation Jump & CSV Export**: Filter top conversations by keyword or surface (`App` / `CLI`), click any Desktop conversation (or Swarm/subagent member) to jump directly to it in Antigravity (`agy -r <id>` auto-copied for CLI sessions), export breakdowns to UTF-8 CSV, and switch between **中文 / English** live.
 
 ## Installation
 
