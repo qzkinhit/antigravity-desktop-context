@@ -326,7 +326,10 @@ async function syncAccountLedger(force = false) {
     const parsed = JSON.parse(out);
     parsed.relay_override = relayOverride;
     parsed.logged_in_account = rawEmail;
-    if (relayOverride) parsed.active_account = '__unassigned__';
+    if (relayOverride) {
+      parsed.active_account = '__unassigned__';
+      parsed.active_family_group = '';
+    }
     lastLedgerSummary = parsed;
     lastLedgerSyncAt = Date.now();
     return { live, ledger: lastLedgerSummary };
@@ -375,12 +378,51 @@ async function claimUnassignedEvents(targetEmail = '') {
   });
 }
 
-function resolveAccountScope(accountMode, requestedAccount, activeEmail) {
+async function saveFamilyGroup(groupId, groupName, membersCsv, clear = false) {
+  return withLedgerLock(async () => {
+    const live = await fetchLiveQuota(false);
+    const { cmd, pre } = await findPython();
+    const args = [
+      ...pre,
+      USAGE_SCRIPT,
+      '--mode', 'save-family-group',
+      '--ledger-file', LEDGER_PATH,
+      '--group-id', String(groupId || 'fg_default').trim(),
+      '--group-name', String(groupName || '家庭组').trim(),
+      '--group-members', String(membersCsv || '').trim(),
+      '--clear-group', clear ? '1' : '0',
+    ];
+    const out = await run(cmd, args, 10000);
+    const parsed = JSON.parse(out);
+    const relayOverride = readRelayOverride();
+    const rawEmail = live.account?.email || '';
+    parsed.relay_override = relayOverride;
+    parsed.logged_in_account = rawEmail;
+    parsed.active_account = relayOverride ? '__unassigned__' : (rawEmail || parsed.active_account || '');
+    if (!relayOverride && rawEmail && Array.isArray(parsed.family_groups)) {
+      const hit = parsed.family_groups.find((g) => Array.isArray(g.members) && g.members.includes(rawEmail));
+      parsed.active_family_group = hit ? hit.id : '';
+      parsed.family_groups.forEach((g) => { g.is_active = Boolean(hit && g.id === hit.id); });
+    } else if (relayOverride) {
+      parsed.active_family_group = '';
+    }
+    lastLedgerSummary = parsed;
+    lastLedgerSyncAt = Date.now();
+    sessionUsageCache.clear();
+    return lastLedgerSummary;
+  });
+}
+
+function resolveAccountScope(accountMode, requestedAccount, activeEmail, ledger = null) {
   const mode = accountMode === 'account' ? 'account' : 'combined';
   const req = String(requestedAccount || '').trim().toLowerCase();
   const active = String(activeEmail || '').trim().toLowerCase();
-  const target = mode === 'account' ? (req && req !== 'all' ? req : (active || 'all')) : 'all';
-  return { mode, target, active };
+  let defaultScope = active || 'all';
+  if (!req && ledger?.active_family_group && active !== '__unassigned__') {
+    defaultScope = `family:${ledger.active_family_group}`;
+  }
+  const target = mode === 'account' ? (req && req !== 'all' ? req : defaultScope) : 'all';
+  return { mode, target, active, defaultScope };
 }
 
 async function sessionUsage(conversationId, accountMode = 'combined', requestedAccount = '') {
@@ -393,7 +435,7 @@ async function sessionUsage(conversationId, accountMode = 'combined', requestedA
   }
   const { live, ledger } = await syncAccountLedger(false);
   const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
-  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive);
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive, ledger);
   const cacheSlot = `${conversationId}|${mode}|${target}`;
   const key = [fileStamp(db), fileStamp(`${db}-wal`), fileStamp(PRICING_PATH), fileStamp(LEDGER_PATH), fileStamp(CATALOG_PATH)].join('|');
   const cached = sessionUsageCache.get(cacheSlot);
@@ -431,7 +473,7 @@ async function historyUsage(range, start, end, accountMode = 'combined', request
   const validRange = ['today', '7d', '30d', 'all', 'custom'].includes(range) ? range : '7d';
   const { live, ledger } = await syncAccountLedger(false);
   const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
-  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive);
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive, ledger);
   const { cmd, pre } = await findPython();
   const args = [
     ...pre,
@@ -892,20 +934,21 @@ function migrateScopeBucket(raw) {
 }
 
 function readQuotaConfigStore() {
-  if (!existsSync(QUOTA_CONFIG_PATH)) return { by_scope: {} };
+  if (!existsSync(QUOTA_CONFIG_PATH)) return { by_scope: {}, learned_caps: {} };
   try {
     const raw = JSON.parse(readFileSync(QUOTA_CONFIG_PATH, 'utf8'));
-    if (!raw || typeof raw !== 'object') return { by_scope: {} };
+    if (!raw || typeof raw !== 'object') return { by_scope: {}, learned_caps: {} };
+    const learned = (raw.learned_caps && typeof raw.learned_caps === 'object') ? raw.learned_caps : {};
     if (raw.by_scope && typeof raw.by_scope === 'object') {
       const norm = {};
       for (const [k, v] of Object.entries(raw.by_scope)) {
         norm[k] = migrateScopeBucket(v);
       }
-      return { by_scope: norm };
+      return { by_scope: norm, learned_caps: learned };
     }
-    return { by_scope: { combined: migrateScopeBucket(raw) } };
+    return { by_scope: { combined: migrateScopeBucket(raw) }, learned_caps: learned };
   } catch {
-    return { by_scope: {} };
+    return { by_scope: {}, learned_caps: {} };
   }
 }
 
@@ -914,12 +957,47 @@ function readQuotaConfig(scopeKey = 'combined') {
   return store.by_scope[scopeKey] || {};
 }
 
+function readLearnedCaps(scopeKey = 'combined') {
+  const store = readQuotaConfigStore();
+  const lc = store.learned_caps || {};
+  return { ...(lc.__default || {}), ...(lc[scopeKey] || {}) };
+}
+
+function saveLearnedCaps(scopeKey, wins) {
+  if (!scopeKey || !wins) return;
+  try {
+    const store = readQuotaConfigStore();
+    if (!store.learned_caps || typeof store.learned_caps !== 'object') store.learned_caps = {};
+    const cur = { ...(store.learned_caps[scopeKey] || {}) };
+    const def = { ...(store.learned_caps.__default || {}) };
+    let dirty = false;
+    for (const wid of VALID_QUOTA_IDS) {
+      const w = wins[wid];
+      if (w && w.est_total_usd > 0 && w.spent_usd > 0 && (w.used_pct || 0) >= 8 && w.est_method !== 'learned_cap') {
+        if (Math.abs((cur[wid] || 0) - w.est_total_usd) >= 0.05) {
+          cur[wid] = w.est_total_usd;
+          def[wid] = w.est_total_usd;
+          dirty = true;
+        }
+      }
+    }
+    if (dirty) {
+      store.learned_caps[scopeKey] = cur;
+      store.learned_caps.__default = def;
+      mkdirSync(DATA_DIR, { recursive: true });
+      writeFileSync(QUOTA_CONFIG_PATH, JSON.stringify(store, null, 2));
+    }
+  } catch { /* ignore */ }
+}
+
 async function getQuota(forceLive = false, accountMode = 'combined', requestedAccount = '') {
   const { live, ledger } = await syncAccountLedger(forceLive);
   const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
-  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive);
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive, ledger);
   const scopeKey = mode === 'account' ? target : 'combined';
   const cfg = readQuotaConfig(scopeKey);
+  const learnedCaps = readLearnedCaps(scopeKey);
+  const partySize = Math.max(1, Math.min(10, Math.round(Number(cfg.party_size) || 1)));
   const nowSec = Math.floor(Date.now() / 1000);
 
   let signalPlan = live.plan;
@@ -933,14 +1011,37 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
   let detectedWeekly = gs.gemini?.live1w || live.detected_weekly || null;
 
   const allSnapshots = readSnapshots();
-  const loggedInEmail = live.account?.email || '';
-  const snapForTarget = allSnapshots[mode === 'account' ? target : loggedInEmail] || null;
+  const loggedInEmail = ledger?.relay_override ? '' : (live.account?.email || '');
+  let targetFamilyMembers = null;
+  if (mode === 'account' && target.startsWith('family:')) {
+    const gid = target.slice('family:'.length);
+    const grp = (ledger?.family_groups || []).find((g) => g.id === gid);
+    targetFamilyMembers = grp?.members || [];
+  }
+
+  let snapForTarget = null;
+  if (targetFamilyMembers) {
+    if (loggedInEmail && targetFamilyMembers.includes(loggedInEmail)) {
+      snapForTarget = allSnapshots[loggedInEmail] || null;
+    } else {
+      for (const m of targetFamilyMembers) {
+        const cand = allSnapshots[m];
+        if (cand && (!snapForTarget || (cand.saved_at || 0) > (snapForTarget.saved_at || 0))) {
+          snapForTarget = cand;
+        }
+      }
+    }
+  } else {
+    snapForTarget = allSnapshots[mode === 'account' ? target : loggedInEmail] || null;
+  }
   const earlyResets = snapForTarget?.early_resets || {};
   const baselines = snapForTarget?.baselines || {};
 
-  const isActiveView = mode === 'combined' || (!loggedInEmail && target !== '__unassigned__') || (loggedInEmail && target === loggedInEmail);
+  const isActiveView = mode === 'combined'
+    || (!loggedInEmail && target !== '__unassigned__' && !targetFamilyMembers)
+    || (loggedInEmail && (target === loggedInEmail || Boolean(targetFamilyMembers && targetFamilyMembers.includes(loggedInEmail))));
   if (!isActiveView) {
-    const snap = target === '__unassigned__' ? null : (allSnapshots[target] || null);
+    const snap = target === '__unassigned__' ? null : snapForTarget;
     signalSource = target === '__unassigned__' ? 'rolling' : 'snapshot';
     if (snap) {
       signalPlan = snap.plan || '';
@@ -982,10 +1083,13 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
     const minStart = earlyResets[id] || null;
     const base = baselines[id] || null;
     const baseFields = base ? { baseline_ts: base.ts, baseline_pct: base.pct } : {};
+    const learnedFields = learnedCaps[id] ? { learned_cap_usd: learnedCaps[id] } : {};
     if (man && man.enabled) {
       return {
         id,
         duration_sec: durationSec,
+        party_size: partySize,
+        ...learnedFields,
         next_reset_ts: man.next_reset_ts || (det ? det.next_reset_ts : null),
         used_pct: man.used_pct != null ? Number(man.used_pct) : (det ? det.used_pct : null),
         source: 'manual',
@@ -996,6 +1100,8 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
       return {
         id,
         duration_sec: durationSec,
+        party_size: partySize,
+        ...learnedFields,
         next_reset_ts: det.next_reset_ts,
         min_start_ts: minStart,
         ...baseFields,
@@ -1004,7 +1110,7 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
         ...filter,
       };
     }
-    return { id, duration_sec: durationSec, next_reset_ts: null, min_start_ts: minStart, used_pct: null, source: 'rolling', ...filter };
+    return { id, duration_sec: durationSec, party_size: partySize, ...learnedFields, next_reset_ts: null, min_start_ts: minStart, used_pct: null, source: 'rolling', ...filter };
   };
 
   const geminiFilter = { pool: 'gemini', exclude_prefixes: ['claude', 'gpt-oss'] };
@@ -1035,6 +1141,7 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
   const out = await run(cmd, args, 30000);
   const parsed = JSON.parse(out);
   const wins = parsed.windows || {};
+  saveLearnedCaps(scopeKey, wins);
 
   const groups = [
     {
@@ -1066,6 +1173,7 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
     },
     groups,
     plan: signalPlan,
+    party_size: partySize,
     live_available: signalAvailable,
     config: cfg,
     updatedAt: new Date().toISOString(),
@@ -1074,8 +1182,9 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
 
 async function saveQuotaConfig(body, accountMode = 'combined', requestedAccount = '') {
   const payload = typeof body === 'string' ? JSON.parse(body) : (body || {});
-  const { live } = await syncAccountLedger(false);
-  const { mode, target } = resolveAccountScope(accountMode, requestedAccount, live.account?.email || '');
+  const { live, ledger } = await syncAccountLedger(false);
+  const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+  const { mode, target } = resolveAccountScope(accountMode, requestedAccount, defaultActive, ledger);
   const scopeKey = mode === 'account' ? target : 'combined';
 
   const store = readQuotaConfigStore();
@@ -1086,6 +1195,10 @@ async function saveQuotaConfig(body, accountMode = 'combined', requestedAccount 
     return getQuota(true, mode, target);
   }
   const current = { ...(store.by_scope[scopeKey] || {}) };
+  if (payload.party_size != null) {
+    const ps = Math.max(1, Math.min(10, Math.round(Number(payload.party_size) || 1)));
+    current.party_size = ps;
+  }
   for (const [rawWid, entry] of Object.entries(payload)) {
     const wid = normalizeQuotaWid(rawWid);
     if (!VALID_QUOTA_IDS.includes(wid)) continue;
@@ -1143,6 +1256,20 @@ app.api('/api/accounts/alias', async (data) => {
   try {
     const summary = await setAccountAlias(data.email || '', data.alias || '');
     summary.relay_override = readRelayOverride();
+    return { ...summary, updatedAt: new Date().toISOString() };
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
+app.api('/api/accounts/family', async (data) => {
+  try {
+    const summary = await saveFamilyGroup(
+      data.id || 'fg_default',
+      data.name || '家庭组',
+      data.members || '',
+      data.clear === '1' || data.clear === 'true',
+    );
     return { ...summary, updatedAt: new Date().toISOString() };
   } catch (err) {
     return { error: 'failed', message: err.message };
@@ -1229,6 +1356,14 @@ app.api('/api/quota/clear', async (data) => {
   try {
     const wid = normalizeQuotaWid(data.wid);
     return await saveQuotaConfig({ [wid]: { clear: true } }, data.accountMode, data.account);
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
+app.api('/api/quota/party', async (data) => {
+  try {
+    return await saveQuotaConfig({ party_size: Number(data.party_size) || 1 }, data.accountMode, data.account);
   } catch (err) {
     return { error: 'failed', message: err.message };
   }

@@ -329,6 +329,57 @@ class UsageStatsTest(unittest.TestCase):
             self.assertAlmostEqual(q["windows"]["gemini-5h"]["spent_usd"], expected_usd, places=4)
             self.assertEqual(q["windows"]["gemini-5h"]["cli_calls"], expected_cli)
 
+    def test_family_group_shared_pool_co_rider_estimation(self):
+        """Test 2/3/4-person shared pool estimation (symmetric, asymmetric delta, and 0-call learned cap)."""
+        now = 1_750_060_000
+        db = self.app_dir / "40000000-0000-0000-0000-000000000004.db"
+        # Local user spent $3.00 (1M Neon @ $3.00) at now - 200s
+        make_db(db, [{"ts": now - 200, "planner": "gemini-4-neon-high", "in": 1_000_000}])
+
+        # 1. Symmetric 2-person sharing: $3.00 local + ~$3.00 co-rider = $6.00 at 30% -> $20.00 pool cap, $7.00/person left
+        q_sym = usage_stats.aggregate_quota_windows(
+            self.app_dir,
+            [{"id": "gemini-5h", "pool": "gemini", "duration_sec": 18000, "party_size": 2,
+              "next_reset_ts": now + 7200, "used_pct": 30.0, "source": "live"}],
+            self.rules, self.cache_file, now_ts=now,
+        )
+        w1 = q_sym["windows"]["gemini-5h"]
+        self.assertEqual(w1["party_size"], 2)
+        self.assertAlmostEqual(w1["spent_usd"], 3.00, places=4)
+        self.assertAlmostEqual(w1["peer_est_spent_usd"], 3.00, places=4)
+        self.assertAlmostEqual(w1["pool_est_spent_usd"], 6.00, places=4)
+        self.assertAlmostEqual(w1["est_total_usd"], 20.00, places=2)
+        self.assertAlmostEqual(w1["est_remaining_usd"], 14.00, places=2)
+        self.assertAlmostEqual(w1["per_person_remaining_usd"], 7.00, places=2)
+
+        # 2. Asymmetric heavy co-rider before baseline: partner used 22.5% ($4.50) earlier, then local user spent $3.00 (+15% -> 37.5%)
+        q_asym = usage_stats.aggregate_quota_windows(
+            self.app_dir,
+            [{"id": "gemini-5h", "pool": "gemini", "duration_sec": 18000, "party_size": 2,
+              "next_reset_ts": now + 7200, "baseline_ts": now - 600, "baseline_pct": 22.5,
+              "used_pct": 37.5, "source": "live"}],
+            self.rules, self.cache_file, now_ts=now,
+        )
+        w2 = q_asym["windows"]["gemini-5h"]
+        self.assertEqual(w2["est_method"], "delta")
+        self.assertAlmostEqual(w2["est_total_usd"], 20.00, places=2)
+        self.assertAlmostEqual(w2["peer_est_spent_usd"], 4.50, places=2)
+        self.assertAlmostEqual(w2["per_person_remaining_usd"], 6.25, places=2)
+
+        # 3. Zero local calls in current cycle (partner used 25% on another computer), inferred via learned_cap_usd
+        q_idle = usage_stats.aggregate_quota_windows(
+            self.app_dir,
+            [{"id": "claude-5h", "pool": "claude", "duration_sec": 18000, "party_size": 2,
+              "learned_cap_usd": 20.00, "next_reset_ts": now + 7200, "used_pct": 25.0, "source": "live"}],
+            self.rules, self.cache_file, now_ts=now,
+        )
+        w3 = q_idle["windows"]["claude-5h"]
+        self.assertEqual(w3["est_method"], "learned_cap")
+        self.assertEqual(w3["spent_usd"], 0.0)
+        self.assertAlmostEqual(w3["peer_est_spent_usd"], 5.00, places=2)
+        self.assertAlmostEqual(w3["est_remaining_usd"], 15.00, places=2)
+        self.assertAlmostEqual(w3["per_person_remaining_usd"], 7.50, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -215,6 +215,7 @@ def load_ledger(ledger_path: Path | None) -> dict:
         "accounts": {},
         "events": {},
         "snapshots": {},
+        "family_groups": {},
     }
     if not ledger_path or not ledger_path.is_file():
         return empty
@@ -225,6 +226,8 @@ def load_ledger(ledger_path: Path | None) -> dict:
             data.setdefault("accounts", {})
             data.setdefault("events", {})
             data.setdefault("snapshots", {})
+            if not isinstance(data.get("family_groups"), dict):
+                data["family_groups"] = {}
             return data
     except (OSError, json.JSONDecodeError):
         pass
@@ -252,9 +255,41 @@ def event_account(ledger: dict | None, conv_id: str, gen_idx: int) -> str:
     return events_map.get(f"{conv_id}:{gen_idx}") or UNASSIGNED_ACCOUNT
 
 
-def matches_account_filter(ev_acc: str, account_mode: str, account_filter: str | None) -> bool:
+def resolve_account_filter_set(
+    ledger: dict | None,
+    account_mode: str,
+    account_filter: str | None,
+) -> set[str] | None:
+    """Return allowed lowercase account keys for `account` mode (supporting `family:<gid>`), or None for all."""
+    if account_mode != "account":
+        return None
+    f = (account_filter or "").strip().lower()
+    if not f or f == "all":
+        return None
+    if f.startswith("family:"):
+        gid = f.split(":", 1)[1]
+        fg_map = (ledger.get("family_groups") or {}) if isinstance(ledger, dict) else {}
+        grp = fg_map.get(gid) if isinstance(fg_map, dict) else None
+        if isinstance(grp, dict):
+            members = [str(m).strip().lower() for m in (grp.get("members") or []) if str(m).strip()]
+            if members:
+                return set(members)
+        return set()
+    if "," in f:
+        return {part.strip() for part in f.split(",") if part.strip()}
+    return {f}
+
+
+def matches_account_filter(
+    ev_acc: str,
+    account_mode: str,
+    account_filter: str | None,
+    allowed_set: set[str] | None = None,
+) -> bool:
     if account_mode != "account":
         return True
+    if allowed_set is not None:
+        return ev_acc in allowed_set
     if not account_filter or account_filter == "all":
         return True
     return ev_acc == account_filter.strip().lower()
@@ -537,6 +572,58 @@ def claim_unassigned(ledger_path: Path | None, target_email: str) -> dict:
     return out
 
 
+def save_family_group(
+    ledger_path: Path | None,
+    group_id: str,
+    group_name: str,
+    members_csv: str,
+    clear: bool = False,
+) -> dict:
+    """Create, update, or dissolve a Family Group of shared-pool Google accounts."""
+    ledger = load_ledger(ledger_path)
+    fg_map = ledger.setdefault("family_groups", {})
+    gid = re.sub(r"[^a-z0-9_-]+", "", (group_id or "").strip().lower()) or "fg_default"
+    if clear:
+        fg_map.pop(gid, None)
+        save_ledger(ledger_path, ledger)
+        return summarize_ledger(ledger, "")
+
+    members: list[str] = []
+    for raw_m in (members_csv or "").split(","):
+        em = raw_m.strip().lower()
+        if em and em != UNASSIGNED_ACCOUNT and em not in members:
+            members.append(em)
+
+    if len(members) < 2:
+        fg_map.pop(gid, None)
+        save_ledger(ledger_path, ledger)
+        return summarize_ledger(ledger, members[0] if members else "")
+
+    # Remove these members from any other family group so groups stay disjoint
+    for other_id, other_grp in list(fg_map.items()):
+        if other_id == gid or not isinstance(other_grp, dict):
+            continue
+        rem = [m for m in (other_grp.get("members") or []) if str(m).strip().lower() not in members]
+        if len(rem) < 2:
+            del fg_map[other_id]
+        else:
+            other_grp["members"] = rem
+
+    now = int(datetime.now().timestamp())
+    accs = ledger.setdefault("accounts", {})
+    for em in members:
+        if not isinstance(accs.get(em), dict):
+            accs[em] = {"email": em, "name": "", "alias": "", "plan": "", "tier": "", "first_seen": now, "last_seen": now}
+
+    fg_map[gid] = {
+        "id": gid,
+        "name": (group_name or "").strip()[:40] or "家庭组",
+        "members": members,
+    }
+    save_ledger(ledger_path, ledger)
+    return summarize_ledger(ledger, members[0])
+
+
 def summarize_ledger(ledger: dict, active_email: str = "") -> dict:
     ev_map = ledger.get("events") or {}
     counts: dict[str, int] = {}
@@ -545,8 +632,33 @@ def summarize_ledger(ledger: dict, active_email: str = "") -> dict:
         counts[k] = counts.get(k, 0) + 1
 
     active = (active_email or "").strip().lower()
+    fg_raw = ledger.get("family_groups") or {}
+    member_to_group: dict[str, str] = {}
+    family_groups_list: list[dict] = []
+    active_family_group = ""
+    if isinstance(fg_raw, dict):
+        for gid, grp in fg_raw.items():
+            if not isinstance(grp, dict):
+                continue
+            members = [str(m).strip().lower() for m in (grp.get("members") or []) if str(m).strip()]
+            if len(members) < 2:
+                continue
+            for m in members:
+                member_to_group[m] = str(gid)
+            is_act_grp = bool(active and active in members)
+            if is_act_grp:
+                active_family_group = str(gid)
+            family_groups_list.append({
+                "id": str(gid),
+                "name": str(grp.get("name") or "家庭组"),
+                "members": members,
+                "calls": sum(counts.get(m, 0) for m in members),
+                "is_active": is_act_grp,
+            })
+    family_groups_list.sort(key=lambda g: (0 if g["is_active"] else 1, -g["calls"], g["id"]))
+
     accs_raw = ledger.get("accounts") or {}
-    all_emails = set(accs_raw.keys()) | {k for k in counts if k != UNASSIGNED_ACCOUNT}
+    all_emails = set(accs_raw.keys()) | {k for k in counts if k != UNASSIGNED_ACCOUNT} | set(member_to_group.keys())
     if active:
         all_emails.add(active)
 
@@ -561,6 +673,7 @@ def summarize_ledger(ledger: dict, active_email: str = "") -> dict:
             "tier": meta.get("tier") or "",
             "calls": counts.get(em, 0),
             "is_active": em == active,
+            "family_group_id": member_to_group.get(em, ""),
             "last_seen": int(meta.get("last_seen") or 0),
             "has_snapshot": bool((ledger.get("snapshots") or {}).get(em)),
         })
@@ -569,6 +682,8 @@ def summarize_ledger(ledger: dict, active_email: str = "") -> dict:
     return {
         "initialized_at": int(ledger.get("initialized_at") or 0),
         "active_account": active,
+        "active_family_group": active_family_group,
+        "family_groups": family_groups_list,
         "accounts": accounts_list,
         "unassigned_calls": counts.get(UNASSIGNED_ACCOUNT, 0),
         "total_calls": len(ev_map),
@@ -1044,6 +1159,7 @@ def aggregate_session(
     catalog_file: str | Path | None = None,
 ) -> dict:
     aliases = load_model_catalog(catalog_file)
+    allowed_set = resolve_account_filter_set(ledger, account_mode, account_filter)
     parsed = parse_db_events(db_path, aliases=aliases)
     events = parsed["events"]
     conv_id = db_path.stem
@@ -1060,7 +1176,7 @@ def aggregate_session(
         ev_acc = event_account(ledger, conv_id, gen_idx)
         if ev_acc not in session_accounts:
             session_accounts.append(ev_acc)
-        if not matches_account_filter(ev_acc, account_mode, account_filter):
+        if not matches_account_filter(ev_acc, account_mode, account_filter, allowed_set):
             continue
         if started_at == 0 or ts < started_at:
             started_at = ts
@@ -1129,7 +1245,7 @@ def aggregate_session(
                     m_models = [x["display_name"] for x in models_list]
                     m_events = [
                         ev for ev in events
-                        if matches_account_filter(event_account(ledger, conv_id, ev[0]), account_mode, account_filter)
+                        if matches_account_filter(event_account(ledger, conv_id, ev[0]), account_mode, account_filter, allowed_set)
                     ]
                 else:
                     try:
@@ -1138,7 +1254,7 @@ def aggregate_session(
                         continue
                     m_events = [
                         ev for ev in m_parsed["events"]
-                        if matches_account_filter(event_account(ledger, mp.stem, ev[0]), account_mode, account_filter)
+                        if matches_account_filter(event_account(ledger, mp.stem, ev[0]), account_mode, account_filter, allowed_set)
                     ]
                     mb_total = empty_bucket()
                     m_model_names: list[str] = []
@@ -1285,6 +1401,7 @@ def aggregate_history(
     catalog_file: str | Path | None = None,
 ) -> dict:
     aliases = load_model_catalog(catalog_file)
+    allowed_set = resolve_account_filter_set(ledger, account_mode, account_filter)
     start_ts, end_ts, start_iso, end_iso = resolve_date_range(range_name, start_str, end_str)
     disk_cache = load_disk_cache(cache_path)
     cached_files: dict = disk_cache["files"]
@@ -1331,7 +1448,7 @@ def aggregate_history(
             if ts < start_ts or ts >= end_ts:
                 continue
             ev_acc = event_account(ledger, conv_key, gen_idx)
-            if not matches_account_filter(ev_acc, account_mode, account_filter):
+            if not matches_account_filter(ev_acc, account_mode, account_filter, allowed_set):
                 continue
 
             pricing = resolve_pricing(slug, rules, aliases)
@@ -1539,6 +1656,8 @@ def aggregate_quota_windows(
     """Compute spent USD and estimated quota limit for 5h / 1week windows and model pools."""
     now = int(now_ts if now_ts is not None else datetime.now().timestamp())
     aliases = load_model_catalog(catalog_file)
+    allowed_set = resolve_account_filter_set(ledger, account_mode, account_filter)
+    accs_meta = (ledger.get("accounts") or {}) if isinstance(ledger, dict) else {}
     all_events, total_dbs = load_all_cached_events(conv_dir, cache_path, extra_dirs=extra_dirs, aliases=aliases)
 
     results: dict[str, dict] = {}
@@ -1555,6 +1674,12 @@ def aggregate_quota_windows(
         baseline_pct = float(raw_base_pct) if raw_base_pct is not None else None
         source = str(spec.get("source") or "rolling")
         pool = str(spec.get("pool") or "").strip().lower()
+        try:
+            party_size = max(1, min(10, int(spec.get("party_size") or 1)))
+        except (TypeError, ValueError):
+            party_size = 1
+        raw_learned_cap = spec.get("learned_cap_usd")
+        learned_cap_usd = float(raw_learned_cap) if raw_learned_cap is not None and float(raw_learned_cap) > 0 else None
         raw_prefixes = spec.get("model_prefixes")
         norm_prefixes = [_norm_model_key(p) for p in raw_prefixes if p] if isinstance(raw_prefixes, list) else []
         raw_excludes = spec.get("exclude_prefixes")
@@ -1599,13 +1724,14 @@ def aggregate_quota_windows(
         first_ev_ts = 0
         last_ev_ts = 0
         by_model: dict[str, dict] = {}
+        by_member: dict[str, dict] = {}
 
         for cid, ev in all_events:
             gen_idx, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
             if ts < window_start_cutoff or ts > now + 10:
                 continue
             ev_acc = event_account(ledger, cid, gen_idx)
-            if not matches_account_filter(ev_acc, account_mode, account_filter):
+            if not matches_account_filter(ev_acc, account_mode, account_filter, allowed_set):
                 continue
             if pool in ("claude", "3p"):
                 if not is_third_party_model(slug, disp, aliases):
@@ -1621,6 +1747,13 @@ def aggregate_quota_windows(
             pricing = resolve_pricing(slug, rules, aliases)
             cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
             add_to_bucket(bucket, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
+            ab = by_member.get(ev_acc)
+            if ab is None:
+                meta = accs_meta.get(ev_acc) if isinstance(accs_meta.get(ev_acc), dict) else {}
+                ab = {"account": ev_acc, "alias": meta.get("alias") or "", "calls": 0, "cost_usd": 0.0}
+                by_member[ev_acc] = ab
+            ab["calls"] += 1
+            ab["cost_usd"] += cost
             if cid.startswith("cli:"):
                 cli_calls += 1
                 cli_cost_usd += cost
@@ -1645,30 +1778,60 @@ def aggregate_quota_windows(
 
         fin = finalize_bucket(bucket)
         spent_usd = fin["cost_usd"]
+        peer_est_spent_usd = round(spent_usd * (party_size - 1), 4)
+        pool_est_spent_usd = round(spent_usd * party_size, 4)
         est_total_usd = None
         est_remaining_usd = None
-        est_method = "window"
+        per_person_remaining_usd = None
+        est_method = "shared" if party_size > 1 else "window"
         low_confidence = False
-        if used_pct is not None and used_pct > 0 and spent_usd > 0:
-            # If the account already had >=2% usage before any local DB activity in this window,
-            # use marginal delta slope (post_base_cost / delta_pct) so off-device usage doesn't skew est_total_usd.
-            if (
-                baseline_ts is not None
-                and baseline_pct is not None
-                and baseline_pct >= 2.0
-                and pre_base_cost < 0.01
-                and (used_pct - baseline_pct) >= 2.0
-                and post_base_cost > 0
-            ):
-                delta_pct = used_pct - baseline_pct
-                est_total_usd = round(post_base_cost / (delta_pct / 100.0), 4)
-                est_remaining_usd = round(max(0.0, est_total_usd * (1.0 - used_pct / 100.0)), 4)
-                est_method = "delta"
-                low_confidence = delta_pct < 5.0
-            else:
-                est_total_usd = round(spent_usd / (used_pct / 100.0), 4)
-                est_remaining_usd = round(max(0.0, est_total_usd - spent_usd), 4)
-                low_confidence = used_pct < 5.0
+        if used_pct is not None and used_pct > 0:
+            if spent_usd > 0:
+                sym_total = (spent_usd * party_size) / (used_pct / 100.0)
+                has_delta = (
+                    baseline_ts is not None
+                    and baseline_pct is not None
+                    and baseline_pct >= 2.0
+                    and pre_base_cost < 0.01
+                    and (used_pct - baseline_pct) >= 2.0
+                    and post_base_cost > 0
+                )
+                if has_delta:
+                    delta_pct = used_pct - baseline_pct
+                    delta_total = post_base_cost / (delta_pct / 100.0)
+                    if party_size > 1:
+                        # If a co-rider consumed more than (N-1)/N prior to baseline, delta_total > sym_total;
+                        # if co-riders burned concurrently during delta, sym_total > delta_total.
+                        chosen_total = max(sym_total, delta_total)
+                        est_method = "delta" if delta_total >= sym_total else "shared"
+                        low_confidence = (delta_pct < 5.0) if delta_total >= sym_total else True
+                    else:
+                        chosen_total = delta_total
+                        est_method = "delta"
+                        low_confidence = delta_pct < 5.0
+                else:
+                    chosen_total = sym_total
+                    low_confidence = used_pct < 5.0 or party_size > 1
+
+                est_total_usd = round(chosen_total, 4)
+                if party_size > 1:
+                    pool_est_spent_usd = round(est_total_usd * (used_pct / 100.0), 4)
+                    peer_est_spent_usd = round(max(0.0, pool_est_spent_usd - spent_usd), 4)
+                    est_remaining_usd = round(max(0.0, est_total_usd - pool_est_spent_usd), 4)
+                else:
+                    pool_est_spent_usd = spent_usd
+                    peer_est_spent_usd = 0.0
+                    est_remaining_usd = round(max(0.0, est_total_usd * (1.0 - used_pct / 100.0)), 4) if est_method == "delta" else round(max(0.0, est_total_usd - spent_usd), 4)
+                per_person_remaining_usd = round(est_remaining_usd / party_size, 4)
+            elif learned_cap_usd is not None and learned_cap_usd > 0:
+                # 0 local calls in this cycle, but server reports used_pct > 0 (co-rider / another device used the pool)
+                est_total_usd = round(learned_cap_usd, 4)
+                pool_est_spent_usd = round(est_total_usd * (used_pct / 100.0), 4)
+                peer_est_spent_usd = pool_est_spent_usd
+                est_remaining_usd = round(max(0.0, est_total_usd - pool_est_spent_usd), 4)
+                per_person_remaining_usd = round(est_remaining_usd / party_size, 4)
+                est_method = "learned_cap"
+                low_confidence = True
 
         effective_span = max(1, (next_reset - last_reset) if next_reset is not None else duration)
         elapsed_sec = max(0, now - last_reset)
@@ -1684,10 +1847,16 @@ def aggregate_quota_windows(
 
         models_list = [finalize_bucket(b) for b in by_model.values()]
         models_list.sort(key=lambda x: x["cost_usd"], reverse=True)
+        members_list = [
+            {"account": m["account"], "alias": m["alias"], "calls": m["calls"], "cost_usd": round(m["cost_usd"], 6)}
+            for m in by_member.values()
+        ]
+        members_list.sort(key=lambda x: -x["cost_usd"])
 
         results[wid] = {
             "id": wid,
             "duration_sec": duration,
+            "party_size": party_size,
             "source": source,
             "anchored": anchored,
             "early_reset": early_reset,
@@ -1701,12 +1870,16 @@ def aggregate_quota_windows(
             "used_pct": round(used_pct, 2) if used_pct is not None else None,
             "remaining_pct": round(100.0 - used_pct, 2) if used_pct is not None else None,
             "spent_usd": spent_usd,
+            "peer_est_spent_usd": peer_est_spent_usd,
+            "pool_est_spent_usd": pool_est_spent_usd,
             "cli_calls": cli_calls,
             "cli_cost_usd": round(cli_cost_usd, 6),
             "est_total_usd": est_total_usd,
             "est_remaining_usd": est_remaining_usd,
+            "per_person_remaining_usd": per_person_remaining_usd,
             "low_confidence": low_confidence,
             "summary": fin,
+            "by_account": members_list,
             "by_model": models_list[:8],
         }
 
@@ -1725,7 +1898,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity usage, token metering, cache hit & USD cost analytics.")
     parser.add_argument(
         "--mode",
-        choices=("session", "history", "pricing", "quota", "sync-ledger", "claim-unassigned", "set-alias"),
+        choices=("session", "history", "pricing", "quota", "sync-ledger", "claim-unassigned", "set-alias", "save-family-group"),
         required=True,
     )
     parser.add_argument("--db", help="Conversation .db path (for session mode)")
@@ -1747,6 +1920,10 @@ def main() -> None:
     parser.add_argument("--account-plan", default="", help="Currently active account plan name")
     parser.add_argument("--account-tier", default="", help="Currently active account tier name")
     parser.add_argument("--relay-override", default="0", help="1 when Relay/API mode is forced ON")
+    parser.add_argument("--group-id", default="fg_default", help="Family group ID")
+    parser.add_argument("--group-name", default="家庭组", help="Family group display name")
+    parser.add_argument("--group-members", default="", help="Comma-separated member emails for family group")
+    parser.add_argument("--clear-group", default="0", help="1 to dissolve the specified family group")
     args = parser.parse_args()
 
     rules = load_pricing(args.pricing_file)
@@ -1783,6 +1960,17 @@ def main() -> None:
 
     if args.mode == "set-alias":
         result = set_account_alias(ledger_path, args.account_email, args.account_alias)
+        print(json.dumps(result))
+        return
+
+    if args.mode == "save-family-group":
+        result = save_family_group(
+            ledger_path,
+            args.group_id,
+            args.group_name,
+            args.group_members,
+            clear=str(args.clear_group).strip() in ("1", "true", "yes"),
+        )
         print(json.dumps(result))
         return
 

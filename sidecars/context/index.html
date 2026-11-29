@@ -246,6 +246,32 @@
     background: transparent; border: 1px solid var(--line); border-radius: 5px; padding: 3px 5px;
   }
   .qform-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; }
+  .party-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 0 0 10px;
+    padding: 6px 9px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+  }
+  .party-bar .lbl { font-size: 11.5px; color: var(--dim); display: flex; align-items: center; gap: 5px; }
+  .peer-note {
+    margin-top: 6px;
+    padding: 4px 7px;
+    font-size: 11px;
+    color: var(--fg);
+    background: color-mix(in srgb, var(--c-agent) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--c-agent) 30%, transparent);
+    border-radius: 6px;
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
 
   /* KPI cards */
   .kpis {
@@ -515,6 +541,17 @@
       estLimit: '预估总额度',
       windowSpent: '区间已用',
       estRemain: '预估剩余',
+      poolEstLimit: '全池预估总额',
+      poolEstSpent: '全池预估已用',
+      poolEstRemain: '全池预估剩余',
+      partyBarLabel: '👨‍👩‍👧 家庭组 / 拼车人数',
+      partyBarTip: '当家庭组成员或拼车队友在另一台电脑使用、本机无法采集其记录时，按人数智能预估对方消耗与全池额度（默认 1 人独享）',
+      partyOpt: (n) => (n === 1 ? '1人独享' : `${n}人共享`),
+      sharedTag: (n) => `👥 ${n}人预估`,
+      learnedCapTag: '历史基线推算',
+      peerBreakdown: (me, nPeers, peersUsd) => `本机实测 ${me} + 预估另 ${nPeers} 人 ~${peersUsd}`,
+      perPersonRemain: (v) => `人均可用 ~${v}`,
+      peerOnlyUsed: (pct) => `本机尚未调用 · 家人/拼车队友已用 ${pct}%`,
       needPct: '需已用 %',
       lowConfHint: '用量 <5%，估算波动较大',
       resetCountdown: (s) => `距重置 ${s}`,
@@ -739,6 +776,17 @@
       estLimit: 'Est. Total Limit',
       windowSpent: 'Window Spent',
       estRemain: 'Est. Remaining',
+      poolEstLimit: 'Pool Est. Limit',
+      poolEstSpent: 'Pool Est. Spent',
+      poolEstRemain: 'Pool Est. Left',
+      partyBarLabel: '👨‍👩‍👧 Family / Shared Pool',
+      partyBarTip: 'When family members or co-riders use this quota pool on other devices, estimate their usage & total pool limit (default 1 = solo)',
+      partyOpt: (n) => (n === 1 ? '1 Solo' : `${n} Shared`),
+      sharedTag: (n) => `👥 ${n}x est.`,
+      learnedCapTag: 'Learned cap',
+      peerBreakdown: (me, nPeers, peersUsd) => `Local ${me} + est. ${nPeers} peer${nPeers > 1 ? 's' : ''} ~${peersUsd}`,
+      perPersonRemain: (v) => `~${v} / person`,
+      peerOnlyUsed: (pct) => `0 local calls · Family/peers used ${pct}%`,
       needPct: 'Need %',
       lowConfHint: '<5% used, rough estimate',
       resetCountdown: (s) => `Resets in ${s}`,
@@ -1356,14 +1404,17 @@
     if (!w5 && !w1) return '';
     const renderMini = (w, label) => {
       if (!w) return '';
+      const ps = Number(w.party_size) || 1;
+      const shownSpent = ps > 1 && w.pool_est_spent_usd > 0 ? w.pool_est_spent_usd : w.spent_usd;
       const pctText = w.used_pct != null ? `${w.used_pct.toFixed(0)}%` : '--';
       const valText = w.est_total_usd != null
-        ? `${fmtUsd(w.spent_usd)} / ${fmtUsd(w.est_total_usd)}`
-        : fmtUsd(w.spent_usd);
+        ? `${ps > 1 ? '~' : ''}${fmtUsd(shownSpent)} / ${fmtUsd(w.est_total_usd)}`
+        : fmtUsd(shownSpent);
       const srcBadge = w.source === 'live' ? t.srcLive : w.source === 'snapshot' ? t.srcSnapshot : t.srcRolling;
+      const psPrefix = ps > 1 ? `👥${ps} · ` : '';
       const subText = w.remaining_sec != null
-        ? `${pctText} · ${t.resetCountdown(fmtCountdown(w.remaining_sec))}`
-        : `${pctText} · ${srcBadge}`;
+        ? `${psPrefix}${pctText} · ${t.resetCountdown(fmtCountdown(w.remaining_sec))}`
+        : `${psPrefix}${pctText} · ${srcBadge}`;
       return `
         <div>
           <div class="k">${esc(label)}</div>
@@ -1716,9 +1767,13 @@
 
   function renderQuotaCard(w, title) {
     const t = L();
+    const ps = Number(w.party_size) || 1;
+    const isShared = ps > 1;
     const srcLabel = w.source === 'live' ? t.srcLive : w.source === 'snapshot' ? t.srcSnapshot : w.source === 'manual' ? t.srcManual : t.srcRolling;
     const srcCls = w.source === 'live' ? ' q-live' : w.source === 'snapshot' ? ' q-snap' : w.source === 'manual' ? ' q-manual' : '';
     const fillPct = w.used_pct != null ? Math.min(100, Math.max(0, w.used_pct)) : 0;
+    const shownSpent = isShared && (w.pool_est_spent_usd || 0) > 0 ? w.pool_est_spent_usd : w.spent_usd;
+    const spentPrefix = isShared && shownSpent > w.spent_usd ? '~' : '';
     const estTotalText = w.est_total_usd != null
       ? `${w.low_confidence ? '~' : ''}${fmtUsd(w.est_total_usd)}`
       : (w.used_pct == null ? t.needPct : '--');
@@ -1729,14 +1784,37 @@
     const isWeekly = String(w.id || '').endsWith('1w');
     const defaultNextTs = w.next_reset_ts || (Math.floor(Date.now() / 1000) + (isWeekly ? 86400 * 4 : 3600 * 3));
 
+    let peerBanner = '';
+    if (isShared) {
+      if (w.spent_usd > 0 || (w.peer_est_spent_usd || 0) > 0) {
+        peerBanner = `
+          <div class="peer-note num">
+            <span>${esc(t.peerBreakdown(fmtUsd(w.spent_usd), ps - 1, fmtUsd(w.peer_est_spent_usd || 0)))}</span>
+            ${w.per_person_remaining_usd != null ? `<span class="green">${esc(t.perPersonRemain(fmtUsd(w.per_person_remaining_usd)))}</span>` : ''}
+          </div>`;
+      } else if (w.used_pct != null && w.used_pct > 0) {
+        peerBanner = `
+          <div class="peer-note num">
+            <span>${esc(t.peerOnlyUsed(w.used_pct.toFixed(1)))}</span>
+          </div>`;
+      }
+    } else if (w.est_method === 'learned_cap' && (w.peer_est_spent_usd || 0) > 0) {
+      peerBanner = `
+        <div class="peer-note num">
+          <span>${esc(t.peerOnlyUsed((w.used_pct || 0).toFixed(1)))} (~${fmtUsd(w.peer_est_spent_usd)})</span>
+        </div>`;
+    }
+
     return `
       <div class="qcard">
         <div class="qhead">
-          <div class="qtitle">
+          <div class="qtitle" style="flex-wrap:wrap">
             <span>${esc(title)}</span>
             <span class="qtag${srcCls}">${esc(srcLabel)}</span>
+            ${isShared ? `<span class="qtag q-win">${esc(t.sharedTag(ps))}</span>` : ''}
             ${w.early_reset ? `<span class="qtag q-early">${esc(t.earlyResetTag)}</span>` : ''}
             ${w.est_method === 'delta' ? `<span class="qtag q-early">${esc(t.deltaTag)}</span>` : ''}
+            ${w.est_method === 'learned_cap' ? `<span class="qtag q-snap">${esc(t.learnedCapTag)}</span>` : ''}
           </div>
           <div style="display:flex;align-items:center;gap:6px">
             ${w.used_pct != null ? `<span class="num" style="font-weight:600;font-size:13px">${w.used_pct.toFixed(1)}%</span>` : ''}
@@ -1749,19 +1827,20 @@
         </div>
         <div class="qgrid">
           <div>
-            <div class="k">${esc(t.estLimit)}</div>
+            <div class="k">${esc(isShared ? t.poolEstLimit : t.estLimit)}</div>
             <div class="v num">${esc(estTotalText)}</div>
           </div>
           <div>
-            <div class="k">${esc(t.windowSpent)}</div>
-            <div class="v num">${fmtUsd(w.spent_usd)}</div>
+            <div class="k">${esc(isShared ? t.poolEstSpent : t.windowSpent)}</div>
+            <div class="v num">${esc(spentPrefix)}${fmtUsd(shownSpent)}</div>
           </div>
           <div>
-            <div class="k">${esc(t.estRemain)}</div>
+            <div class="k">${esc(isShared ? t.poolEstRemain : t.estRemain)}</div>
             <div class="v num green">${esc(estRemText)}</div>
           </div>
         </div>
-        ${w.low_confidence ? `<div class="dim" style="font-size:11px;margin-top:4px">${esc(t.lowConfHint)}</div>` : ''}
+        ${peerBanner}
+        ${w.low_confidence && !isShared ? `<div class="dim" style="font-size:11px;margin-top:4px">${esc(t.lowConfHint)}</div>` : ''}
         ${w.est_exhaust_sec != null
           ? `<div class="amber num" style="font-size:11px;margin-top:4px">${esc(t.paceExhaustWarn(fmtCountdown(w.est_exhaust_sec)))}</div>`
           : (w.anchored && w.used_pct != null && w.used_pct >= 1 && w.elapsed_pct >= 5
@@ -1826,11 +1905,21 @@
         ? `<p class="note">${esc(t.acctOfflineNote(fmtDateTime(quotaData.snapshot_saved_at)))}</p>`
         : '');
 
+    const curParty = Math.max(1, Math.min(4, Number(quotaData.party_size) || 1));
+    const partyBarHtml = `
+      <div class="party-bar" title="${esc(t.partyBarTip)}">
+        <span class="lbl">${esc(t.partyBarLabel)}</span>
+        <div class="pills">
+          ${[1, 2, 3, 4].map((n) => `<button class="pill${curParty === n ? ' active-pill' : ''}" data-party-size="${n}">${esc(t.partyOpt(n))}</button>`).join('')}
+        </div>
+      </div>`;
+
     return `
       <div class="top" style="margin-bottom:8px">
         <div class="model"><span class="live ${quotaData.live_available && quotaData.is_active_account ? 'on' : ''}"></span>${esc(viewingLabel)}</div>
         <button id="refresh-quota" title="${esc(t.refreshQuota)}">↻</button>
       </div>
+      ${partyBarHtml}
       ${modeNote}
       ${groups.map((g, idx) => {
         const gTitle = g.id === 'claude' ? t.quotaGroupClaude : t.quotaGroupGemini;
@@ -2135,6 +2224,25 @@
 
     const refreshQuotaBtn = document.getElementById('refresh-quota');
     if (refreshQuotaBtn) refreshQuotaBtn.addEventListener('click', () => fetchQuota(true));
+
+    main.querySelectorAll('[data-party-size]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        const ps = Number(el.getAttribute('data-party-size')) || 1;
+        if (quotaData && Number(quotaData.party_size || 1) === ps) return;
+        try {
+          const qs = new URLSearchParams({ party_size: String(ps) });
+          applyAccountParams(qs);
+          const res = await doFetch(`/api/quota/party?${qs}`);
+          const data = await res.json();
+          if (data.error) throw new Error(data.message || data.error);
+          quotaData = data;
+          if (data.accounts_summary) accountsSummary = data.accounts_summary;
+          renderAll(true);
+        } catch (err) {
+          alert(err.message || 'Save party size failed');
+        }
+      });
+    });
 
     main.querySelectorAll('[data-q-edit]').forEach((el) => {
       el.addEventListener('click', () => {
