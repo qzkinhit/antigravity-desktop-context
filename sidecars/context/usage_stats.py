@@ -1680,6 +1680,8 @@ def aggregate_quota_windows(
             party_size = 1
         raw_learned_cap = spec.get("learned_cap_usd")
         learned_cap_usd = float(raw_learned_cap) if raw_learned_cap is not None and float(raw_learned_cap) > 0 else None
+        raw_manual_cap = spec.get("manual_cap_usd")
+        manual_cap_usd = float(raw_manual_cap) if raw_manual_cap is not None and float(raw_manual_cap) > 0 else None
         raw_prefixes = spec.get("model_prefixes")
         norm_prefixes = [_norm_model_key(p) for p in raw_prefixes if p] if isinstance(raw_prefixes, list) else []
         raw_excludes = spec.get("exclude_prefixes")
@@ -1785,7 +1787,22 @@ def aggregate_quota_windows(
         per_person_remaining_usd = None
         est_method = "shared" if party_size > 1 else "window"
         low_confidence = False
-        if used_pct is not None and used_pct > 0:
+        if manual_cap_usd is not None and manual_cap_usd > 0:
+            est_total_usd = round(manual_cap_usd, 4)
+            est_method = "manual_cap"
+            low_confidence = False
+            if used_pct is not None:
+                if used_pct > 0:
+                    pool_est_spent_usd = round(est_total_usd * (used_pct / 100.0), 4)
+                    peer_est_spent_usd = round(max(0.0, pool_est_spent_usd - spent_usd), 4) if (party_size > 1 or spent_usd == 0) else 0.0
+                else:
+                    pool_est_spent_usd = spent_usd
+                    peer_est_spent_usd = 0.0
+                est_remaining_usd = round(max(0.0, est_total_usd * (1.0 - used_pct / 100.0)), 4)
+            else:
+                est_remaining_usd = round(max(0.0, est_total_usd - pool_est_spent_usd), 4)
+            per_person_remaining_usd = round(est_remaining_usd / party_size, 4)
+        elif used_pct is not None and used_pct > 0:
             if spent_usd > 0:
                 sym_total = (spent_usd * party_size) / (used_pct / 100.0)
                 has_delta = (
@@ -1832,6 +1849,15 @@ def aggregate_quota_windows(
                 per_person_remaining_usd = round(est_remaining_usd / party_size, 4)
                 est_method = "learned_cap"
                 low_confidence = True
+        elif used_pct == 0 and learned_cap_usd is not None and learned_cap_usd > 0:
+            # Idle 0% cycle: surface learned reference cap & full remaining budget instead of blank `--`
+            est_total_usd = round(learned_cap_usd, 4)
+            pool_est_spent_usd = spent_usd
+            peer_est_spent_usd = 0.0
+            est_remaining_usd = round(max(0.0, est_total_usd - spent_usd), 4)
+            per_person_remaining_usd = round(est_remaining_usd / party_size, 4)
+            est_method = "learned_cap"
+            low_confidence = True
 
         effective_span = max(1, (next_reset - last_reset) if next_reset is not None else duration)
         elapsed_sec = max(0, now - last_reset)
@@ -1875,6 +1901,7 @@ def aggregate_quota_windows(
             "cli_calls": cli_calls,
             "cli_cost_usd": round(cli_cost_usd, 6),
             "est_total_usd": est_total_usd,
+            "manual_cap_usd": round(manual_cap_usd, 4) if manual_cap_usd is not None else None,
             "est_remaining_usd": est_remaining_usd,
             "per_person_remaining_usd": per_person_remaining_usd,
             "low_confidence": low_confidence,

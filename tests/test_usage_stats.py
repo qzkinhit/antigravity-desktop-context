@@ -380,6 +380,26 @@ class UsageStatsTest(unittest.TestCase):
         self.assertAlmostEqual(w3["est_remaining_usd"], 15.00, places=2)
         self.assertAlmostEqual(w3["per_person_remaining_usd"], 7.50, places=2)
 
+        # 4. Independent 5h (party_size=1) vs 1w (party_size=2) + manual_cap_usd on 0% idle 5h window
+        q_split = usage_stats.aggregate_quota_windows(
+            self.app_dir,
+            [
+                {"id": "gemini-5h", "pool": "gemini", "duration_sec": 18000, "party_size": 1,
+                 "next_reset_ts": now + 7200, "used_pct": 15.0, "source": "live"},
+                {"id": "gemini-1w", "pool": "gemini", "duration_sec": 604800, "party_size": 2,
+                 "next_reset_ts": now + 86400, "used_pct": 8.0, "source": "live"},
+                {"id": "claude-5h", "pool": "claude", "duration_sec": 18000, "party_size": 1,
+                 "manual_cap_usd": 22.00, "used_pct": 0.0, "source": "live"},
+            ],
+            self.rules, self.cache_file, now_ts=now,
+        )
+        # 5h solo ($3.00 / 15% = $20.00), while 1w 2-person ($6.00 / 8% = $75.00), and idle 0% claude-5h shows $22.00
+        self.assertAlmostEqual(q_split["windows"]["gemini-5h"]["est_total_usd"], 20.00, places=2)
+        self.assertAlmostEqual(q_split["windows"]["gemini-1w"]["est_total_usd"], 75.00, places=2)
+        self.assertEqual(q_split["windows"]["claude-5h"]["est_method"], "manual_cap")
+        self.assertAlmostEqual(q_split["windows"]["claude-5h"]["est_total_usd"], 22.00, places=2)
+        self.assertAlmostEqual(q_split["windows"]["claude-5h"]["est_remaining_usd"], 22.00, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

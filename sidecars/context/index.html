@@ -248,15 +248,20 @@
   .qform-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; }
   .party-bar {
     display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin: 0 0 10px;
+    padding: 7px 9px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+  }
+  .party-row {
+    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
-    margin: 0 0 10px;
-    padding: 6px 9px;
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 7px;
   }
   .party-bar .lbl { font-size: 11.5px; color: var(--dim); display: flex; align-items: center; gap: 5px; }
   .peer-note {
@@ -545,10 +550,14 @@
       poolEstSpent: '全池预估已用',
       poolEstRemain: '全池预估剩余',
       partyBarLabel: '👨‍👩‍👧 家庭组 / 拼车人数',
-      partyBarTip: '当家庭组成员或拼车队友在另一台电脑使用、本机无法采集其记录时，按人数智能预估对方消耗与全池额度（默认 1 人独享）',
-      partyOpt: (n) => (n === 1 ? '1人独享' : `${n}人共享`),
+      party5hLabel: '⏱ 5小时共享人数',
+      party1wLabel: '📅 1周共享人数',
+      partyBarTip: '可为 5小时 和 1周 分别设置共享人数（例如：当前 5小时对方没在用选 1人，1周两人都在用选 2人）',
+      partyOpt: (n) => (n === 1 ? '1人' : `${n}人`),
       sharedTag: (n) => `👥 ${n}人预估`,
       learnedCapTag: '历史基线推算',
+      manualCapTag: '固定总额度',
+      inputRefCap: '参考总额度 ($，可选，留空自动推算；单独填此项不影响实时同步)',
       peerBreakdown: (me, nPeers, peersUsd) => `本机实测 ${me} + 预估另 ${nPeers} 人 ~${peersUsd}`,
       perPersonRemain: (v) => `人均可用 ~${v}`,
       peerOnlyUsed: (pct) => `本机尚未调用 · 家人/拼车队友已用 ${pct}%`,
@@ -780,10 +789,14 @@
       poolEstSpent: 'Pool Est. Spent',
       poolEstRemain: 'Pool Est. Left',
       partyBarLabel: '👨‍👩‍👧 Family / Shared Pool',
-      partyBarTip: 'When family members or co-riders use this quota pool on other devices, estimate their usage & total pool limit (default 1 = solo)',
-      partyOpt: (n) => (n === 1 ? '1 Solo' : `${n} Shared`),
+      party5hLabel: '⏱ 5h Active Users',
+      party1wLabel: '📅 1w Active Users',
+      partyBarTip: 'Set independent user counts for 5h vs 1w (e.g. 1 solo in current 5h while 2 shared across 1w)',
+      partyOpt: (n) => (n === 1 ? '1x' : `${n}x`),
       sharedTag: (n) => `👥 ${n}x est.`,
       learnedCapTag: 'Learned cap',
+      manualCapTag: 'Fixed cap',
+      inputRefCap: 'Reference Total Limit ($, optional — keeps live % sync if others left blank)',
       peerBreakdown: (me, nPeers, peersUsd) => `Local ${me} + est. ${nPeers} peer${nPeers > 1 ? 's' : ''} ~${peersUsd}`,
       perPersonRemain: (v) => `~${v} / person`,
       peerOnlyUsed: (pct) => `0 local calls · Family/peers used ${pct}%`,
@@ -1815,6 +1828,7 @@
             ${w.early_reset ? `<span class="qtag q-early">${esc(t.earlyResetTag)}</span>` : ''}
             ${w.est_method === 'delta' ? `<span class="qtag q-early">${esc(t.deltaTag)}</span>` : ''}
             ${w.est_method === 'learned_cap' ? `<span class="qtag q-snap">${esc(t.learnedCapTag)}</span>` : ''}
+            ${w.est_method === 'manual_cap' ? `<span class="qtag q-manual">${esc(t.manualCapTag)}</span>` : ''}
           </div>
           <div style="display:flex;align-items:center;gap:6px">
             ${w.used_pct != null ? `<span class="num" style="font-weight:600;font-size:13px">${w.used_pct.toFixed(1)}%</span>` : ''}
@@ -1862,13 +1876,17 @@
         </div>
         ${isEditing ? `
           <div class="qform">
+            <label style="grid-column: 1 / -1">
+              <span>${esc(t.inputRefCap)}</span>
+              <input type="number" step="0.5" min="0" id="q-cap-${w.id}" value="${w.manual_cap_usd != null ? w.manual_cap_usd : ''}" placeholder="${w.est_total_usd != null ? w.est_total_usd.toFixed(2) : (isWeekly ? 'e.g. 75' : 'e.g. 21.5')}">
+            </label>
             <label>
               <span>${esc(t.inputRemPct)}</span>
-              <input type="number" step="0.1" min="0" max="100" id="q-rem-${w.id}" value="${w.remaining_pct != null ? w.remaining_pct : ''}" placeholder="e.g. 85">
+              <input type="number" step="0.1" min="0" max="100" id="q-rem-${w.id}" value="${w.source === 'manual' && w.remaining_pct != null ? w.remaining_pct : ''}" placeholder="${w.remaining_pct != null ? w.remaining_pct : 'e.g. 85'}">
             </label>
             <label>
               <span>${esc(t.inputNextReset)}</span>
-              <input type="datetime-local" id="q-next-${w.id}" value="${esc(toLocalInputValue(defaultNextTs))}">
+              <input type="datetime-local" id="q-next-${w.id}" value="${w.source === 'manual' && w.next_reset_ts ? esc(toLocalInputValue(w.next_reset_ts)) : ''}">
             </label>
             <label>
               <span>${esc(t.inputInDays)}</span>
@@ -1879,7 +1897,7 @@
               <input type="number" step="0.5" min="0" max="24" id="q-hours-${w.id}" placeholder="${isWeekly ? 'e.g. 22' : 'e.g. 3'}">
             </label>
             <div class="qform-actions">
-              ${w.source === 'manual' ? `<button data-q-clear="${w.id}">${esc(t.autoMode)}</button>` : ''}
+              ${(w.source === 'manual' || w.manual_cap_usd != null) ? `<button data-q-clear="${w.id}">${esc(t.autoMode)}</button>` : ''}
               <button class="primary" data-q-save="${w.id}">${esc(t.save)}</button>
             </div>
           </div>` : ''}
@@ -1905,12 +1923,21 @@
         ? `<p class="note">${esc(t.acctOfflineNote(fmtDateTime(quotaData.snapshot_saved_at)))}</p>`
         : '');
 
-    const curParty = Math.max(1, Math.min(4, Number(quotaData.party_size) || 1));
+    const curParty5h = Math.max(1, Math.min(4, Number(quotaData.party_size_5h ?? quotaData.party_size) || 1));
+    const curParty1w = Math.max(1, Math.min(4, Number(quotaData.party_size_1w ?? quotaData.party_size) || 1));
     const partyBarHtml = `
       <div class="party-bar" title="${esc(t.partyBarTip)}">
-        <span class="lbl">${esc(t.partyBarLabel)}</span>
-        <div class="pills">
-          ${[1, 2, 3, 4].map((n) => `<button class="pill${curParty === n ? ' active-pill' : ''}" data-party-size="${n}">${esc(t.partyOpt(n))}</button>`).join('')}
+        <div class="party-row">
+          <span class="lbl">${esc(t.party5hLabel)}</span>
+          <div class="pills">
+            ${[1, 2, 3, 4].map((n) => `<button class="pill${curParty5h === n ? ' active-pill' : ''}" data-party-win="5h" data-party-size="${n}">${esc(t.partyOpt(n))}</button>`).join('')}
+          </div>
+        </div>
+        <div class="party-row">
+          <span class="lbl">${esc(t.party1wLabel)}</span>
+          <div class="pills">
+            ${[1, 2, 3, 4].map((n) => `<button class="pill${curParty1w === n ? ' active-pill' : ''}" data-party-win="1w" data-party-size="${n}">${esc(t.partyOpt(n))}</button>`).join('')}
+          </div>
         </div>
       </div>`;
 
@@ -2228,9 +2255,13 @@
     main.querySelectorAll('[data-party-size]').forEach((el) => {
       el.addEventListener('click', async () => {
         const ps = Number(el.getAttribute('data-party-size')) || 1;
-        if (quotaData && Number(quotaData.party_size || 1) === ps) return;
+        const pwin = el.getAttribute('data-party-win') || 'all';
+        const curVal = pwin === '5h'
+          ? Number(quotaData?.party_size_5h ?? quotaData?.party_size ?? 1)
+          : Number(quotaData?.party_size_1w ?? quotaData?.party_size ?? 1);
+        if (quotaData && curVal === ps) return;
         try {
-          const qs = new URLSearchParams({ party_size: String(ps) });
+          const qs = new URLSearchParams({ party_size: String(ps), window: pwin });
           applyAccountParams(qs);
           const res = await doFetch(`/api/quota/party?${qs}`);
           const data = await res.json();
@@ -2255,6 +2286,8 @@
     main.querySelectorAll('[data-q-save]').forEach((el) => {
       el.addEventListener('click', async () => {
         const wid = el.getAttribute('data-q-save');
+        const capRaw = document.getElementById(`q-cap-${wid}`)?.value;
+        const capVal = capRaw !== '' && capRaw != null && Number(capRaw) > 0 ? Number(capRaw) : null;
         const remRaw = document.getElementById(`q-rem-${wid}`)?.value;
         const usedVal = remRaw !== '' && remRaw != null ? Math.max(0, Math.min(100, 100 - Number(remRaw))) : null;
         const daysRaw = document.getElementById(`q-days-${wid}`)?.value;
@@ -2271,6 +2304,7 @@
         try {
           const qs = new URLSearchParams({ wid });
           applyAccountParams(qs);
+          if (capVal != null) qs.set('cap_usd', String(capVal));
           if (usedVal != null) qs.set('used_pct', String(usedVal));
           if (nextTs != null) qs.set('next_reset_ts', String(nextTs));
           const res = await doFetch(`/api/quota/save?${qs}`);

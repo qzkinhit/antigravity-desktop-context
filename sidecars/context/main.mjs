@@ -973,7 +973,7 @@ function saveLearnedCaps(scopeKey, wins) {
     let dirty = false;
     for (const wid of VALID_QUOTA_IDS) {
       const w = wins[wid];
-      if (w && w.est_total_usd > 0 && w.spent_usd > 0 && (w.used_pct || 0) >= 8 && w.est_method !== 'learned_cap') {
+      if (w && w.est_total_usd > 0 && w.spent_usd > 0 && (w.used_pct || 0) >= 8 && w.est_method !== 'learned_cap' && w.est_method !== 'manual_cap') {
         if (Math.abs((cur[wid] || 0) - w.est_total_usd) >= 0.05) {
           cur[wid] = w.est_total_usd;
           def[wid] = w.est_total_usd;
@@ -997,7 +997,9 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
   const scopeKey = mode === 'account' ? target : 'combined';
   const cfg = readQuotaConfig(scopeKey);
   const learnedCaps = readLearnedCaps(scopeKey);
-  const partySize = Math.max(1, Math.min(10, Math.round(Number(cfg.party_size) || 1)));
+  const fallbackParty = Math.max(1, Math.min(10, Math.round(Number(cfg.party_size) || 1)));
+  const partySize5h = Math.max(1, Math.min(10, Math.round(Number(cfg.party_size_5h ?? fallbackParty) || 1)));
+  const partySize1w = Math.max(1, Math.min(10, Math.round(Number(cfg.party_size_1w ?? fallbackParty) || 1)));
   const nowSec = Math.floor(Date.now() / 1000);
 
   let signalPlan = live.plan;
@@ -1080,16 +1082,20 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
 
   const buildSpec = (id, durationSec, det, filter) => {
     const man = cfg[id];
+    const winParty = String(id).endsWith('1w') ? partySize1w : partySize5h;
     const minStart = earlyResets[id] || null;
     const base = baselines[id] || null;
     const baseFields = base ? { baseline_ts: base.ts, baseline_pct: base.pct } : {};
     const learnedFields = learnedCaps[id] ? { learned_cap_usd: learnedCaps[id] } : {};
-    if (man && man.enabled) {
+    const manualCapFields = (man && man.cap_usd > 0) ? { manual_cap_usd: Number(man.cap_usd) } : {};
+    const hasManualSignal = Boolean(man && man.enabled && (man.used_pct != null || man.next_reset_ts != null));
+    if (hasManualSignal) {
       return {
         id,
         duration_sec: durationSec,
-        party_size: partySize,
+        party_size: winParty,
         ...learnedFields,
+        ...manualCapFields,
         next_reset_ts: man.next_reset_ts || (det ? det.next_reset_ts : null),
         used_pct: man.used_pct != null ? Number(man.used_pct) : (det ? det.used_pct : null),
         source: 'manual',
@@ -1100,8 +1106,9 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
       return {
         id,
         duration_sec: durationSec,
-        party_size: partySize,
+        party_size: winParty,
         ...learnedFields,
+        ...manualCapFields,
         next_reset_ts: det.next_reset_ts,
         min_start_ts: minStart,
         ...baseFields,
@@ -1110,7 +1117,18 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
         ...filter,
       };
     }
-    return { id, duration_sec: durationSec, party_size: partySize, ...learnedFields, next_reset_ts: null, min_start_ts: minStart, used_pct: null, source: 'rolling', ...filter };
+    return {
+      id,
+      duration_sec: durationSec,
+      party_size: winParty,
+      ...learnedFields,
+      ...manualCapFields,
+      next_reset_ts: null,
+      min_start_ts: minStart,
+      used_pct: null,
+      source: 'rolling',
+      ...filter,
+    };
   };
 
   const geminiFilter = { pool: 'gemini', exclude_prefixes: ['claude', 'gpt-oss'] };
@@ -1173,7 +1191,9 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
     },
     groups,
     plan: signalPlan,
-    party_size: partySize,
+    party_size: partySize1w,
+    party_size_5h: partySize5h,
+    party_size_1w: partySize1w,
     live_available: signalAvailable,
     config: cfg,
     updatedAt: new Date().toISOString(),
@@ -1197,10 +1217,20 @@ async function saveQuotaConfig(body, accountMode = 'combined', requestedAccount 
   const current = { ...(store.by_scope[scopeKey] || {}) };
   if (payload.party_size != null) {
     const ps = Math.max(1, Math.min(10, Math.round(Number(payload.party_size) || 1)));
-    current.party_size = ps;
+    const pwin = String(payload.party_window || 'all').toLowerCase();
+    if (pwin === '5h') {
+      current.party_size_5h = ps;
+    } else if (pwin === '1w') {
+      current.party_size_1w = ps;
+    } else {
+      current.party_size = ps;
+      current.party_size_5h = ps;
+      current.party_size_1w = ps;
+    }
   }
   for (const [rawWid, entry] of Object.entries(payload)) {
     const wid = normalizeQuotaWid(rawWid);
+    if (rawWid !== wid && !['5h', '1w'].includes(rawWid)) continue;
     if (!VALID_QUOTA_IDS.includes(wid)) continue;
     if (!entry || entry.clear) {
       delete current[wid];
@@ -1209,12 +1239,19 @@ async function saveQuotaConfig(body, accountMode = 'combined', requestedAccount 
     } else {
       const used = entry.used_pct != null && entry.used_pct !== '' ? Math.max(0, Math.min(100, Number(entry.used_pct))) : null;
       const nextTs = parseIsoSec(entry.next_reset_ts);
-      current[wid] = {
-        enabled: true,
-        used_pct: Number.isFinite(used) ? used : null,
-        next_reset_ts: nextTs,
-        saved_at: Math.floor(Date.now() / 1000),
-      };
+      const capVal = entry.cap_usd != null && entry.cap_usd !== '' ? Math.max(0, Number(entry.cap_usd)) : null;
+      const hasAny = Number.isFinite(used) || nextTs != null || (Number.isFinite(capVal) && capVal > 0);
+      if (!hasAny) {
+        delete current[wid];
+      } else {
+        current[wid] = {
+          enabled: Number.isFinite(used) || nextTs != null,
+          used_pct: Number.isFinite(used) ? used : null,
+          next_reset_ts: nextTs,
+          cap_usd: (Number.isFinite(capVal) && capVal > 0) ? Number(capVal.toFixed(4)) : null,
+          saved_at: Math.floor(Date.now() / 1000),
+        };
+      }
     }
   }
   store.by_scope[scopeKey] = current;
@@ -1345,6 +1382,7 @@ app.api('/api/quota/save', async (data) => {
       [wid]: {
         used_pct: data.used_pct,
         next_reset_ts: data.next_reset_ts ? Number(data.next_reset_ts) : null,
+        cap_usd: data.cap_usd,
       },
     }, data.accountMode, data.account);
   } catch (err) {
@@ -1363,7 +1401,10 @@ app.api('/api/quota/clear', async (data) => {
 
 app.api('/api/quota/party', async (data) => {
   try {
-    return await saveQuotaConfig({ party_size: Number(data.party_size) || 1 }, data.accountMode, data.account);
+    return await saveQuotaConfig({
+      party_size: Number(data.party_size) || 1,
+      party_window: data.window || 'all',
+    }, data.accountMode, data.account);
   } catch (err) {
     return { error: 'failed', message: err.message };
   }
