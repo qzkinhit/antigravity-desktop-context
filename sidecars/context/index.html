@@ -548,7 +548,8 @@
       unknown: '未知',
       dotTitle: '每个圆点代表上下文窗口的 1%',
       stripCost: '会话费用',
-      stripSaved: '已省',
+      stripSaved: '缓存省',
+      cacheSavedInline: (v) => `缓存省 ${v}`,
       stripCacheHit: '缓存命中',
       stripCached: '已缓存',
       stripMetered: '累计计量',
@@ -771,7 +772,8 @@
       unknown: 'Unknown',
       dotTitle: 'Each dot is 1% of the context window',
       stripCost: 'Session Cost',
-      stripSaved: 'Saved',
+      stripSaved: 'Cache saved',
+      cacheSavedInline: (v) => `Saved ${v}`,
       stripCacheHit: 'Cache Hit',
       stripCached: 'cached',
       stripMetered: 'Metered',
@@ -1139,7 +1141,7 @@
             </div>
             <div class="list-sub num">
               <span>${esc(t.callsCount(a.calls))} · ${fmtTok(a.total_tokens)} tok</span>
-              <span>${esc(t.cacheHitShort)} ${a.cache_hit_rate.toFixed(1)}% · <span class="green">-${fmtUsd(a.cache_savings_usd)}</span></span>
+              <span>${esc(t.cacheHitShort)} ${a.cache_hit_rate.toFixed(1)}% · <span class="green">${esc(t.cacheSavedInline(fmtUsd(a.cache_savings_usd)))}</span></span>
             </div>
           </div>`).join('')}
       </section>`;
@@ -1226,7 +1228,7 @@
               </div>
               <div class="list-sub num">
                 <span>${esc(t.callsCount(m.calls))} · ${fmtTok(m.total_tokens)} tok</span>
-                <span>${esc(t.cacheHitShort)} ${m.cache_hit_rate.toFixed(1)}% · <span class="green">-${fmtUsd(m.cache_savings_usd)}</span></span>
+                <span>${esc(t.cacheHitShort)} ${m.cache_hit_rate.toFixed(1)}% · <span class="green">${esc(t.cacheSavedInline(fmtUsd(m.cache_savings_usd)))}</span></span>
               </div>
             </div>`;
         }).join('')}
@@ -1695,7 +1697,7 @@
               </div>
               <div class="list-sub num">
                 <span>${esc(lastStr)}${esc(t.callsCount(c.calls))} · ${fmtTok(c.total_tokens)} tok</span>
-                <span>${esc(t.cacheHitShort)} ${c.cache_hit_rate.toFixed(1)}% · <span class="green">-${fmtUsd(c.cache_savings_usd)}</span></span>
+                <span>${esc(t.cacheHitShort)} ${c.cache_hit_rate.toFixed(1)}% · <span class="green">${esc(t.cacheSavedInline(fmtUsd(c.cache_savings_usd)))}</span></span>
               </div>
             </div>`;
           }).join('')}
@@ -1777,7 +1779,7 @@
         </div>
         <div class="qmeta num" style="border-top:0;padding-top:2px;margin-top:2px">
           <span>${esc(t.callsCount(w.summary.calls))}${w.cli_calls > 0 ? ` · ${esc(t.inclCliCalls(w.cli_calls, fmtUsd(w.cli_cost_usd)))}` : ''} · ${fmtTok(w.summary.total_tokens)} tok${w.burn_usd_per_hour > 0 ? ` · ${esc(t.burnRate(fmtUsd(w.burn_usd_per_hour)))}` : ''}</span>
-          <span>${esc(t.cacheHitShort)} ${w.summary.cache_hit_rate.toFixed(1)}% · <span class="green">${w.summary.cache_savings_usd > 0 ? '-' : ''}${fmtUsd(w.summary.cache_savings_usd)}</span></span>
+          <span>${esc(t.cacheHitShort)} ${w.summary.cache_hit_rate.toFixed(1)}% · <span class="green">${esc(t.cacheSavedInline(fmtUsd(w.summary.cache_savings_usd)))}</span></span>
         </div>
         ${isEditing ? `
           <div class="qform">
