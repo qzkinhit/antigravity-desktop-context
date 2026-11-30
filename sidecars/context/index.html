@@ -428,8 +428,108 @@
   }
   .list-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .list-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .call-head-left { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
   .list-cost { font-weight: 600; white-space: nowrap; }
   .list-sub { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--dim); margin-top: 1px; }
+
+  /* model fingerprint & dilution verification */
+  .fp-box {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+  }
+  .fp-box.fp-alert {
+    border-color: color-mix(in srgb, var(--c-amber) 55%, var(--line));
+    background: color-mix(in srgb, var(--c-amber) 6%, var(--card));
+  }
+  .fp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .fp-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .fp-meta { font-size: 11px; color: var(--dim); }
+  .fp-bar {
+    height: 5px;
+    border-radius: 999px;
+    background: var(--empty);
+    overflow: hidden;
+    display: flex;
+    margin: 6px 0 6px;
+  }
+  .fp-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .fp-chip {
+    font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 10.5px;
+    line-height: 1.45;
+    color: var(--fg);
+    background: color-mix(in srgb, var(--fg) 6%, transparent);
+    border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+    border-radius: 5px;
+    padding: 1px 6px;
+    white-space: nowrap;
+  }
+  .fp-chip.fp-chip-bad {
+    color: var(--c-amber);
+    border-color: color-mix(in srgb, var(--c-amber) 55%, transparent);
+    background: color-mix(in srgb, var(--c-amber) 10%, transparent);
+  }
+  .fp-chip.fp-chip-trial {
+    color: var(--c-custom);
+    border-color: color-mix(in srgb, var(--c-custom) 45%, transparent);
+  }
+  .fp-tag {
+    font-size: 10px;
+    line-height: 1.45;
+    font-weight: 500;
+    border-radius: 999px;
+    padding: 0 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    border: 1px solid var(--line);
+    color: var(--dim);
+  }
+  .fp-tag.fp-ok {
+    color: var(--c-green);
+    border-color: color-mix(in srgb, var(--c-green) 42%, transparent);
+  }
+  .fp-tag.fp-bad {
+    color: var(--c-sysmsg);
+    border-color: color-mix(in srgb, var(--c-sysmsg) 55%, transparent);
+    background: color-mix(in srgb, var(--c-sysmsg) 10%, transparent);
+  }
+  .fp-tag.fp-warn {
+    color: var(--c-amber);
+    border-color: color-mix(in srgb, var(--c-amber) 55%, transparent);
+    background: color-mix(in srgb, var(--c-amber) 10%, transparent);
+  }
+  .fp-tag.fp-trial {
+    color: var(--c-custom);
+    border-color: color-mix(in srgb, var(--c-custom) 48%, transparent);
+  }
+  .fp-line {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 10.5px;
+    color: var(--dim);
+    margin-top: 2px;
+    overflow: hidden;
+  }
+  .fp-line > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fp-line > span:last-child { white-space: nowrap; flex-shrink: 0; }
 
   .files li { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 3px 0; }
   .files .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -662,6 +762,23 @@
       recentCalls: '近期调用',
       latestN: (n) => `最近 ${n} 次`,
       callLine: (t, i, cr, o) => `${t} · 输入 ${i} + 缓存 ${cr} · 输出 ${o}`,
+      fpTitle: '模型指纹与掺水率',
+      fpPureTag: (pct) => `掺水率 ${pct}% · 纯血`,
+      fpEnumOkTag: (pct) => `掺水率 ${pct}% · 同档`,
+      fpDilutedTag: (pct) => `⚠ 掺水率 ${pct}%`,
+      fpHydrogenAlert: (h, tot) => `掺氢 ${h}/${tot} 次`,
+      fpHydrogenMix: (h, tot, pct) => `含氢 ${h}/${tot} (${pct}%)`,
+      fpVerifiedMeta: (v, tot, tps) => `实测回传 ${v}/${tot} 次${tps > 0 ? ` · 均速 ${tps} tok/s` : ''}`,
+      fpUnverifiedMeta: (tot, tps) => `枚举核验 ${tot} 次${tps > 0 ? ` · 均速 ${tps} tok/s` : ''}`,
+      fpTip: '对比请求模型（Planner / 枚举）与 Google 后端实际回传的 response_model、计费枚举 ID 及生成速度指纹，核验是否存在降级路由或掺杂 Hydrogen',
+      fpBadgePure: '✓ 纯血',
+      fpBadgeEnum: '✓ 同档',
+      fpBadgeTrial: '🧪 Trial',
+      fpBadgeSuspect: '⚡ 疑似降档',
+      fpBadgeHydrogen: (req) => `⚠ 掺氢 (${req}→氢)`,
+      fpBadgeDowngrade: (req, exec) => `⚠ 降级 (${req}→${exec})`,
+      fpNoRespId: (lbl) => `未回传ID (${lbl})`,
+      fpThinkShort: (v) => `思考 ${v}`,
       rangeToday: '今天',
       range7d: '近7天',
       range30d: '近30天',
@@ -901,6 +1018,23 @@
       recentCalls: 'Recent Calls',
       latestN: (n) => `latest ${n}`,
       callLine: (t, i, cr, o) => `${t} · In ${i} + Cache ${cr} · Out ${o}`,
+      fpTitle: 'Model Fingerprint & Dilution',
+      fpPureTag: (pct) => `Dilution ${pct}% · Pure`,
+      fpEnumOkTag: (pct) => `Dilution ${pct}% · Matched`,
+      fpDilutedTag: (pct) => `⚠ Dilution ${pct}%`,
+      fpHydrogenAlert: (h, tot) => `Hydrogen sub ${h}/${tot}`,
+      fpHydrogenMix: (h, tot, pct) => `Hydrogen ${h}/${tot} (${pct}%)`,
+      fpVerifiedMeta: (v, tot, tps) => `Verified ${v}/${tot}${tps > 0 ? ` · avg ${tps} tok/s` : ''}`,
+      fpUnverifiedMeta: (tot, tps) => `Enum-checked ${tot}${tps > 0 ? ` · avg ${tps} tok/s` : ''}`,
+      fpTip: 'Compares requested model against upstream response_model, internal billing enum ID, and tok/s speed to detect silent downgrades or Hydrogen routing',
+      fpBadgePure: '✓ Pure',
+      fpBadgeEnum: '✓ Matched',
+      fpBadgeTrial: '🧪 Trial',
+      fpBadgeSuspect: '⚡ Suspect',
+      fpBadgeHydrogen: (req) => `⚠ Hydrogen (${req}→H)`,
+      fpBadgeDowngrade: (req, exec) => `⚠ ${req}→${exec}`,
+      fpNoRespId: (lbl) => `No-ID (${lbl})`,
+      fpThinkShort: (v) => `Think ${v}`,
       rangeToday: 'Today',
       range7d: '7D',
       range30d: '30D',
@@ -1518,6 +1652,123 @@
       </section>`;
   }
 
+  function renderFingerprintSummary(fpSum) {
+    const t = L();
+    if (!fpSum || !fpSum.total_calls) return '';
+    const tot = Number(fpSum.total_calls) || 0;
+    const dilPct = Number(fpSum.dilution_rate_pct) || 0;
+    const hasDilution = dilPct > 0 || (fpSum.diluted_calls || 0) > 0;
+    const hSub = Number(fpSum.hydrogen_sub_calls) || 0;
+    const hCalls = Number(fpSum.hydrogen_calls) || 0;
+    const hPct = Number(fpSum.hydrogen_rate_pct) || 0;
+    const verCalls = Number(fpSum.verified_calls) || 0;
+    const avgTps = Number(fpSum.avg_tok_per_sec) || 0;
+
+    let mainBadge = '';
+    if (hasDilution) {
+      mainBadge = `<span class="fp-tag fp-bad num">${esc(t.fpDilutedTag(dilPct.toFixed(1)))}</span>`;
+    } else if (verCalls > 0) {
+      mainBadge = `<span class="fp-tag fp-ok num">${esc(t.fpPureTag(dilPct.toFixed(1)))}</span>`;
+    } else {
+      mainBadge = `<span class="fp-tag num">${esc(t.fpEnumOkTag(dilPct.toFixed(1)))}</span>`;
+    }
+
+    let extraBadge = '';
+    if (hSub > 0) {
+      extraBadge = `<span class="fp-tag fp-warn num">${esc(t.fpHydrogenAlert(hSub, tot))}</span>`;
+    } else if (hCalls > 0 && fpSum.primary_requested_family !== 'hydrogen') {
+      extraBadge = `<span class="fp-tag num">${esc(t.fpHydrogenMix(hCalls, tot, hPct.toFixed(1)))}</span>`;
+    }
+
+    const metaText = verCalls > 0
+      ? t.fpVerifiedMeta(verCalls, tot, avgTps > 0 ? avgTps.toFixed(1) : 0)
+      : t.fpUnverifiedMeta(tot, avgTps > 0 ? avgTps.toFixed(1) : 0);
+
+    const purePct = Math.max(0, Math.min(100, 100 - dilPct));
+    const chips = (fpSum.by_executed || []).map((g) => {
+      const idText = g.response_model || g.executed_slug || g.executed_label || 'unknown';
+      const enumPart = g.enum_id > 0 ? ` #${g.enum_id}` : '';
+      const tpsPart = g.avg_tok_per_sec > 0 ? ` · ${Math.round(g.avg_tok_per_sec)}t/s` : '';
+      const prefix = g.is_diluted ? '⚠ ' : (g.is_trial ? '🧪 ' : (g.resp_verified ? '✓ ' : '◌ '));
+      const cls = g.is_diluted ? ' fp-chip-bad' : (g.is_trial ? ' fp-chip-trial' : '');
+      return `<span class="fp-chip${cls} num">${esc(`${prefix}${idText}${enumPart} ×${g.calls} (${g.share_pct.toFixed(0)}%${tpsPart})`)}</span>`;
+    }).join('');
+
+    return `
+      <div class="fp-box${hasDilution ? ' fp-alert' : ''}" title="${esc(t.fpTip)}">
+        <div class="fp-head">
+          <div class="fp-title">
+            <span>🧬 ${esc(t.fpTitle)}</span>
+            ${mainBadge}
+            ${extraBadge}
+          </div>
+          <span class="fp-meta num">${esc(metaText)}</span>
+        </div>
+        <div class="fp-bar">
+          <div class="bar-seg" style="width:${purePct.toFixed(1)}%;background:var(--c-green)"></div>
+          ${dilPct > 0 ? `<div class="bar-seg" style="width:${Math.min(100, dilPct).toFixed(1)}%;background:var(--c-sysmsg)"></div>` : ''}
+        </div>
+        ${chips ? `<div class="fp-chips">${chips}</div>` : ''}
+      </div>`;
+  }
+
+  function renderRecentCallRow(c, useSwarm) {
+    const t = L();
+    const fp = c.fingerprint || null;
+    let badgeHtml = '';
+    let fpLineHtml = '';
+    if (fp) {
+      const st = fp.status || 'unverified';
+      const reqLbl = fp.requested_label || 'Pro';
+      const execLbl = fp.executed_label || 'Unknown';
+      if (st === 'downgraded') {
+        badgeHtml = fp.is_hydrogen_sub
+          ? `<span class="fp-tag fp-bad">${esc(t.fpBadgeHydrogen(reqLbl))}</span>`
+          : `<span class="fp-tag fp-warn">${esc(t.fpBadgeDowngrade(reqLbl, execLbl))}</span>`;
+      } else if (st === 'suspect') {
+        badgeHtml = `<span class="fp-tag fp-warn">${esc(t.fpBadgeSuspect)}</span>`;
+      } else if (st === 'trial') {
+        badgeHtml = `<span class="fp-tag fp-trial">${esc(t.fpBadgeTrial)}</span>`;
+      } else if (st === 'verified') {
+        badgeHtml = `<span class="fp-tag fp-ok">${esc(t.fpBadgePure)}</span>`;
+      } else {
+        badgeHtml = `<span class="fp-tag">${esc(t.fpBadgeEnum)}</span>`;
+      }
+
+      const idPart = fp.response_model || t.fpNoRespId(execLbl);
+      const enumPart = fp.enum_id > 0 ? ` · #${fp.enum_id}` : '';
+      const chanPart = fp.route_channel === 'bot' ? ' · bot-*' : (fp.route_channel === 'vertex' ? ' · Vertex' : '');
+      const rightParts = [];
+      if (fp.tok_per_sec > 0) rightParts.push(`${fp.tok_per_sec.toFixed(1)} tok/s`);
+      rightParts.push(t.fpThinkShort(fmtTok(c.thinking_tokens || 0)));
+
+      const lineCls = fp.is_diluted ? ' amber' : '';
+      fpLineHtml = `
+        <div class="fp-line num">
+          <span class="${lineCls.trim()}">${esc(`${idPart}${enumPart}${chanPart}`)}</span>
+          <span>${esc(rightParts.join(' · '))}</span>
+        </div>`;
+    }
+
+    const memberBadge = (useSwarm && c.member_name) ? `<span class="qtag">${esc(c.member_name)}</span>` : '';
+    return `
+      <div class="list-item">
+        <div class="list-top">
+          <div class="call-head-left">
+            <span class="list-name">${esc(c.display_name)}</span>
+            ${memberBadge}
+            ${badgeHtml}
+          </div>
+          <span class="list-cost num">${fmtUsd(c.cost_usd)}</span>
+        </div>
+        ${fpLineHtml}
+        <div class="list-sub num">
+          <span>${esc(t.callLine(fmtTime(c.timestamp), fmtTok(c.input_tokens), fmtTok(c.cache_read_tokens), fmtTok(c.output_tokens)))}</span>
+          <span>${esc(t.cacheHitShort)} ${c.cache_hit_rate.toFixed(0)}%</span>
+        </div>
+      </div>`;
+  }
+
   function renderSessionView() {
     const t = L();
     if (!sessionData) return `<p class="empty">${esc(t.loadingSession)}</p>`;
@@ -1529,10 +1780,11 @@
     const useSwarm = Boolean(sw && sessionScope === 'swarm');
     const s = useSwarm ? sw.summary : sessionData.summary;
     const models = useSwarm ? sw.by_model : sessionData.by_model;
+    const fpSum = useSwarm ? (sw.fingerprint_summary || sessionData.fingerprint_summary) : sessionData.fingerprint_summary;
     const headerTitle = useSwarm ? t.swarmHeader(sw.member_count) : t.sessionHeader;
     const meterTitle = useSwarm ? t.swarmMetering : t.sessionMetering;
     const avgCost = s.calls > 0 ? s.cost_usd / s.calls : 0;
-    const recent = sessionData.recent_calls || [];
+    const recent = useSwarm ? (sw.recent_calls || sessionData.recent_calls || []) : (sessionData.recent_calls || []);
     const timeStr = new Date(sessionData.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
     const sessAccts = (sessionData.session_accounts || []).filter((x) => x && x !== UNASSIGNED_ACCOUNT);
@@ -1574,17 +1826,8 @@
       ${recent.length ? `
         <section>
           <h2>${esc(t.recentCalls)} <span class="hint">${esc(t.latestN(recent.length))}</span></h2>
-          ${recent.slice(0, 15).map((c) => `
-            <div class="list-item">
-              <div class="list-top">
-                <span class="list-name">${esc(c.display_name)}</span>
-                <span class="list-cost num">${fmtUsd(c.cost_usd)}</span>
-              </div>
-              <div class="list-sub num">
-                <span>${esc(t.callLine(fmtTime(c.timestamp), fmtTok(c.input_tokens), fmtTok(c.cache_read_tokens), fmtTok(c.output_tokens)))}</span>
-                <span>${esc(t.cacheHitShort)} ${c.cache_hit_rate.toFixed(0)}%</span>
-              </div>
-            </div>`).join('')}
+          ${renderFingerprintSummary(fpSum)}
+          ${recent.slice(0, 20).map((c) => renderRecentCallRow(c, useSwarm)).join('')}
         </section>` : ''}
       <footer><span>${esc(t.footerRatesNote)}</span><span>${esc(t.updatedAt(timeStr))}</span></footer>`;
   }

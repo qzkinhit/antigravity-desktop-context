@@ -66,8 +66,29 @@ STEP_FALLBACK_IDX_OFFSET = 1_000_000
 # Built-in fallback map for internal Antigravity model enums & placeholder IDs
 # when live model-catalog.json is unavailable or offline.
 BUILTIN_MODEL_ALIASES: dict[str, tuple[str, str]] = {
+    "1018": ("gemini-3-flash", "Gemini 3 Flash"),
+    "model_placeholder_m18": ("gemini-3-flash", "Gemini 3 Flash"),
+    "1019": ("tab_flash_lite_preview", "Gemini Flash Lite (Preview)"),
+    "model_placeholder_m19": ("tab_flash_lite_preview", "Gemini Flash Lite (Preview)"),
+    "1021": ("gemini-3.1-flash-image", "Gemini 3.1 Flash Image"),
+    "model_placeholder_m21": ("gemini-3.1-flash-image", "Gemini 3.1 Flash Image"),
     "1026": ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
+    "model_placeholder_m26": ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
     "model_claude_4_6_opus_thinking": ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
+    "1028": ("tab_jump_flash_lite_preview", "Gemini Flash Lite (Preview)"),
+    "model_placeholder_m28": ("tab_jump_flash_lite_preview", "Gemini Flash Lite (Preview)"),
+    "1050": ("gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite"),
+    "model_placeholder_m50": ("gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite"),
+    "1198": ("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
+    "model_placeholder_m198": ("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
+    "1318": ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
+    "model_placeholder_m318": ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
+    "1319": ("gemini-3.8-flash-medium", "Gemini 3.8 Flash (Medium)"),
+    "model_placeholder_m319": ("gemini-3.8-flash-medium", "Gemini 3.8 Flash (Medium)"),
+    "1320": ("gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"),
+    "model_placeholder_m320": ("gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"),
+    "1322": ("gemini-3.8-flash-tiered", "Gemini 3.8 Flash (Tiered)"),
+    "model_placeholder_m322": ("gemini-3.8-flash-tiered", "Gemini 3.8 Flash (Tiered)"),
     "1400": ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
     "model_placeholder_m400": ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
     "1401": ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
@@ -80,6 +101,58 @@ BUILTIN_MODEL_ALIASES: dict[str, tuple[str, str]] = {
     "model_placeholder_m404": ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
     "1405": ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
     "model_placeholder_m405": ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+    "1417": ("gemini-4-argon-high", "Gemini 4 Argon (High)"),
+    "model_placeholder_m417": ("gemini-4-argon-high", "Gemini 4 Argon (High)"),
+    "1418": ("gemini-4-argon-medium", "Gemini 4 Argon (Medium)"),
+    "model_placeholder_m418": ("gemini-4-argon-medium", "Gemini 4 Argon (Medium)"),
+    "1419": ("gemini-4-argon-low", "Gemini 4 Argon (Low)"),
+    "model_placeholder_m419": ("gemini-4-argon-low", "Gemini 4 Argon (Low)"),
+    "1427": ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+    "model_placeholder_m427": ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+    "1437": ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+    "model_placeholder_m437": ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+    "1438": ("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+    "model_placeholder_m438": ("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+    "1464": ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+    "model_placeholder_m464": ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+    "1468": ("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+    "model_placeholder_m468": ("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+    "1525": ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+    "model_placeholder_m525": ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+    "1526": ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+    "model_placeholder_m526": ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+    "1527": ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+    "model_placeholder_m527": ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+    "1528": ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+    "model_placeholder_m528": ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+    "1530": ("gemini-4-hydrogen-tiered-high", "Gemini 4 Hydrogen (High)"),
+    "model_placeholder_m530": ("gemini-4-hydrogen-tiered-high", "Gemini 4 Hydrogen (High)"),
+    "1531": ("gemini-4-hydrogen-tiered-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+    "model_placeholder_m531": ("gemini-4-hydrogen-tiered-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+    "1532": ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+    "model_placeholder_m532": ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+    "1533": ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+    "model_placeholder_m533": ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+    "1534": ("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+    "model_placeholder_m534": ("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+    "1535": ("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+    "model_placeholder_m535": ("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+    "1536": ("gemini-4-neon", "Gemini 4 Neon"),
+    "model_placeholder_m536": ("gemini-4-neon", "Gemini 4 Neon"),
+    "1537": ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+    "model_placeholder_m537": ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+    "1578": ("gemini-4-hydrogen-sonar", "Gemini 4 Hydrogen (Sonar)"),
+    "model_placeholder_m578": ("gemini-4-hydrogen-sonar", "Gemini 4 Hydrogen (Sonar)"),
+    "1667": ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+    "model_placeholder_m667": ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+    "1668": ("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
+    "model_placeholder_m668": ("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
+    "1669": ("gemini-flash-worker-agy", "Gemini 4 Hydrogen (Orchestrator)"),
+    "model_placeholder_m669": ("gemini-flash-worker-agy", "Gemini 4 Hydrogen (Orchestrator)"),
+    "1670": ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+    "model_placeholder_m670": ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+    "1681": ("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
+    "model_placeholder_m681": ("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
     "model_openai_gpt_oss_120b_medium": ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
     "gpt-oss-120b-maas": ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
     "openai/gpt-oss-120b-maas": ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
@@ -1149,6 +1222,470 @@ def discover_swarm_tree(db_path: Path, max_members: int = 40) -> tuple[list[str]
     return sorted(visited), root_id, names
 
 
+def classify_model_tier(ident: str) -> tuple[str, str, int, bool]:
+    """Return (family_id, family_label, tier, is_orchestrator) for a model slug or display name."""
+    s = (ident or "").strip().lower()
+    if not s:
+        return ("unknown", "Unknown", 0, False)
+    is_orch = "orchestrator" in s
+    if is_orch:
+        if "neon" in s:
+            return ("neon", "Orchestrator (Neon)", 3, True)
+        if "argon" in s:
+            return ("argon", "Orchestrator (Argon)", 2, True)
+        if "hydrogen" in s or "flash-worker" in s:
+            return ("hydrogen", "Hydrogen (Worker)", 1, True)
+        return ("carbon", "Orchestrator (Carbon)", 4, True)
+    if "flash-worker" in s or "hydrogen" in s:
+        return ("hydrogen", "Hydrogen", 1, False)
+    if "carbon" in s:
+        return ("carbon", "Carbon", 4, False)
+    if "neon" in s:
+        return ("neon", "Neon", 3, False)
+    if "argon" in s:
+        return ("argon", "Argon", 2, False)
+    if "flash-lite" in s or "flash_lite" in s:
+        return ("flash", "Flash Lite", 1, False)
+    if "flash" in s:
+        return ("flash", "Flash", 1, False)
+    if "opus" in s:
+        return ("claude-opus", "Claude Opus", 4, False)
+    if "sonnet" in s:
+        return ("claude-sonnet", "Claude Sonnet", 3, False)
+    if "haiku" in s:
+        return ("claude-haiku", "Claude Haiku", 1, False)
+    if "gpt-oss" in s:
+        return ("gpt-oss", "GPT-OSS", 2, False)
+    if "gpt-" in s:
+        return ("gpt", "GPT", 3, False)
+    if re.search(r"gemini-[23](?:\.\d+)?-pro", s):
+        return ("gemini-pro", "Gemini Pro", 3, False)
+    return ("unknown", "Unknown", 0, False)
+
+
+def _msg_duration_sec(m: Msg | None) -> float:
+    if m is None:
+        return 0.0
+    sec = m.int(1)
+    nanos = m.int(2)
+    if sec < 0 or sec > 86_400:
+        return 0.0
+    return max(0.0, float(sec) + float(nanos) / 1_000_000_000.0)
+
+
+def _resolve_enum_slug(enum_or_ph: int | str, lookup: dict[str, tuple[str, str]]) -> str:
+    if isinstance(enum_or_ph, int):
+        if enum_or_ph <= 0:
+            return ""
+        key = str(enum_or_ph)
+    else:
+        key = (enum_or_ph or "").strip().lower()
+    if not key:
+        return ""
+    if key in lookup:
+        return lookup[key][0]
+    m_ph = re.match(r"^model_placeholder_m(\d+)$", key)
+    if m_ph:
+        num_key = str(1000 + int(m_ph.group(1)))
+        if num_key in lookup:
+            return lookup[num_key][0]
+    return ""
+
+
+def _build_call_fingerprint(
+    req_ident: str,
+    resp_model: str,
+    exec_enum: int,
+    m20_enum: str,
+    route_channel: str,
+    dur_s: float,
+    ttft_s: float,
+    out_tok: int,
+    think_tok: int,
+    lookup: dict[str, tuple[str, str]],
+    is_worker_route: bool = False,
+) -> dict:
+    req_slug = normalize_model_slug(req_ident, lookup) or req_ident
+    req_fam, req_lbl, req_tier, req_is_orch = classify_model_tier(req_slug or req_ident)
+
+    resp_clean = (resp_model or "").strip()
+    is_trial = "-trial" in resp_clean.lower()
+    resp_verified = bool(resp_clean)
+
+    enum_slug = _resolve_enum_slug(exec_enum, lookup)
+    if resp_clean:
+        exec_slug = normalize_model_slug(resp_clean, lookup) or resp_clean.lower()
+    else:
+        exec_slug = enum_slug
+
+    exec_fam, exec_lbl, exec_tier, _ = classify_model_tier(exec_slug or resp_clean)
+    if exec_fam == "unknown" and enum_slug:
+        exec_fam, exec_lbl, exec_tier, _ = classify_model_tier(enum_slug)
+
+    # Internal Orchestrator Hydrogen worker (`gemini-flash-worker-agy` / #1669)
+    if exec_enum == 1669 or "flash-worker" in exec_slug:
+        is_worker_route = True
+        if req_tier < 2:
+            req_fam, req_lbl, req_tier, req_is_orch = ("orchestrator", "Orchestrator", 3, True)
+
+    if req_fam == "unknown" and exec_fam != "unknown":
+        req_fam, req_lbl, req_tier = exec_fam, exec_lbl, exec_tier
+
+    tok_s = round(out_tok / dur_s, 1) if dur_s >= 0.1 and out_tok > 0 else 0.0
+
+    if req_tier > 0 and exec_tier > 0 and exec_tier < req_tier:
+        status = "downgraded"
+    elif (
+        req_tier >= 3
+        and not resp_verified
+        and out_tok >= 180
+        and think_tok == 0
+        and tok_s >= 110.0
+    ):
+        status = "suspect"
+    elif is_trial:
+        status = "trial"
+    elif resp_verified:
+        status = "verified"
+    else:
+        status = "unverified"
+
+    is_diluted = status in ("downgraded", "suspect")
+    is_hydrogen = exec_fam == "hydrogen"
+    is_hydrogen_sub = is_diluted and exec_fam in ("hydrogen", "flash")
+
+    return {
+        "status": status,
+        "is_diluted": is_diluted,
+        "is_hydrogen": is_hydrogen,
+        "is_hydrogen_sub": is_hydrogen_sub,
+        "is_worker_route": bool(is_worker_route or req_is_orch),
+        "is_trial": is_trial,
+        "resp_verified": resp_verified,
+        "requested_slug": req_slug,
+        "requested_family": req_fam,
+        "requested_label": req_lbl,
+        "requested_tier": req_tier,
+        "response_model": resp_clean,
+        "executed_slug": exec_slug,
+        "executed_family": exec_fam,
+        "executed_label": exec_lbl,
+        "executed_tier": exec_tier,
+        "enum_id": int(exec_enum),
+        "m20_enum": m20_enum,
+        "route_channel": route_channel,
+        "duration_s": round(dur_s, 2),
+        "ttft_s": round(ttft_s, 2),
+        "tok_per_sec": tok_s,
+    }
+
+
+def extract_db_fingerprints(
+    db_path: Path,
+    aliases: dict[str, tuple[str, str]] | None = None,
+) -> dict[int, dict]:
+    """Extract per-turn backend model fingerprints keyed by event `idx` for a conversation DB."""
+    lookup = aliases if aliases is not None else BUILTIN_MODEL_ALIASES
+    out: dict[int, dict] = {}
+    uri = "file:" + db_path.as_posix() + "?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error:
+        return out
+
+    try:
+        step_timing: dict[int, tuple[float, int]] = {}
+        step_fallback: list[tuple[int, int, float, Msg]] = []
+        for sidx, stype, sm, sp in conn.execute("SELECT idx, step_type, metadata, step_payload FROM steps ORDER BY idx ASC"):
+            md = Msg(sm) if sm else (Msg(sp).msg(5) if sp else None)
+            if md is None:
+                continue
+            s_enum = md.int(11)
+            dur = 0.0
+            if stype == 15:
+                t1_m, t6_m, t7_m = md.msg(1), md.msg(6), md.msg(7) or md.msg(8)
+                t_start_m = t6_m if (t6_m and t6_m.int(1) > 1_600_000_000) else t1_m
+                if t_start_m and t7_m and t7_m.int(1) > 1_600_000_000 and t_start_m.int(1) > 1_600_000_000:
+                    d = (t7_m.int(1) + t7_m.int(2) / 1e9) - (t_start_m.int(1) + t_start_m.int(2) / 1e9)
+                    if 0.0 < d < 3600.0:
+                        dur = d
+                if md.has(9):
+                    u9 = md.msg(9)
+                    if u9 is not None:
+                        step_fallback.append((int(sidx), int(s_enum), dur, u9))
+            step_timing[int(sidx)] = (dur, int(s_enum))
+
+        gm_rows = conn.execute("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").fetchall()
+
+        # Check if the latest planner config on this DB is an Orchestrator wrapper
+        # (Desktop strips `gm.msg(3)` on older turns and keeps it on the latest row).
+        latest_planner_slug = ""
+        for _gidx, raw_data in reversed(gm_rows):
+            if not raw_data:
+                continue
+            pl = Msg(raw_data).msg(3)
+            if pl is not None:
+                p28 = pl.str(28)
+                p1 = pl.int(1)
+                cand = p28 or _resolve_enum_slug(p1, lookup)
+                if cand:
+                    latest_planner_slug = cand
+                    break
+
+        latest_is_orch = "orchestrator" in latest_planner_slug.lower()
+        sticky_orch_slug = latest_planner_slug if latest_is_orch else ""
+        sticky_req_slug = ""
+        max_covered_step = -1
+        all_have_spans = True
+
+        for gen_idx, data in gm_rows:
+            if not data:
+                continue
+            m = Msg(data)
+            chat = m.msg(1)
+            if chat is None:
+                continue
+            usage = chat.msg(4)
+            if usage is None:
+                continue
+
+            in_tok = usage.int(2)
+            out_tok = usage.int(3)
+            cw_tok = usage.int(4)
+            cr_tok = usage.int(5)
+            think_tok = usage.int(9)
+            if in_tok == 0 and out_tok == 0 and cr_tok == 0 and cw_tok == 0:
+                continue
+
+            pl = m.msg(3)
+            p28 = pl.str(28) if pl is not None else ""
+            p1 = pl.int(1) if pl is not None else 0
+            turn_planner = p28 or _resolve_enum_slug(p1, lookup)
+            if turn_planner:
+                sticky_req_slug = turn_planner
+                if "orchestrator" in turn_planner.lower():
+                    sticky_orch_slug = turn_planner
+                elif "flash-worker" not in turn_planner.lower():
+                    sticky_orch_slug = ""
+
+            m20_map = {e.str(1): e.str(2) for e in chat.msgs(20)}
+            m20_enum = m20_map.get("model_enum", "")
+            m20_slug = _resolve_enum_slug(m20_enum, lookup)
+            if m20_slug and "orchestrator" in m20_slug.lower() and "flash-worker" not in m20_slug.lower():
+                sticky_orch_slug = m20_slug
+
+            c19 = chat.str(19)
+            c21 = chat.str(21)
+            c17 = chat.msg(17)
+            c17_u = c17.msg(2) if c17 is not None else None
+            exec_enum = usage.int(1) or (c17_u.int(1) if c17_u is not None else 0) or chat.int(3)
+
+            is_worker_turn = (
+                exec_enum == 1669
+                or "flash-worker" in (m20_slug or "").lower()
+                or "hydrogen (orchestrator)" in (c21 or "").lower()
+            )
+
+            if turn_planner and not is_worker_turn:
+                req_ident = turn_planner
+            elif sticky_orch_slug:
+                req_ident = sticky_orch_slug
+            elif m20_slug and not is_worker_turn:
+                req_ident = m20_slug
+            elif c21 and not is_worker_turn:
+                req_ident = slug_from_display(c21) or c21
+            else:
+                req_ident = sticky_req_slug or latest_planner_slug or m20_slug or c21
+
+            u6 = usage.int(6)
+            u7 = usage.str(7)
+            if u7.startswith("bot-"):
+                route_channel = "bot"
+            elif u6 in (24, 26):
+                route_channel = "vertex"
+            else:
+                route_channel = "gateway"
+
+            ttft_s = _msg_duration_sec(chat.msg(11))
+            stream_s = _msg_duration_sec(chat.msg(12))
+            dur_s = ttft_s + stream_s
+
+            step_idxs: list[int] = []
+            if m.has(2):
+                for raw in m.fields[2]:
+                    if isinstance(raw, bytes):
+                        step_idxs.extend(unpack_varints(raw))
+                    elif isinstance(raw, int):
+                        step_idxs.append(raw)
+                if step_idxs:
+                    max_s = max(step_idxs)
+                    if max_s > max_covered_step:
+                        max_covered_step = max_s
+                else:
+                    all_have_spans = False
+            else:
+                all_have_spans = False
+
+            if dur_s <= 0.0 and step_idxs:
+                dur_s = sum(step_timing.get(si, (0.0, 0))[0] for si in step_idxs)
+
+            out[int(gen_idx)] = _build_call_fingerprint(
+                req_ident=req_ident,
+                resp_model=c19,
+                exec_enum=exec_enum,
+                m20_enum=m20_enum,
+                route_channel=route_channel,
+                dur_s=dur_s,
+                ttft_s=ttft_s,
+                out_tok=out_tok,
+                think_tok=think_tok,
+                lookup=lookup,
+                is_worker_route=bool(sticky_orch_slug or is_worker_turn),
+            )
+
+        if step_fallback and (not out or (all_have_spans and max_covered_step >= 0)):
+            cutoff = -1 if not out else max_covered_step
+            for sidx, s_enum, s_dur, u9 in step_fallback:
+                if sidx <= cutoff:
+                    continue
+                in_tok = u9.int(2)
+                out_tok = u9.int(3)
+                cw_tok = u9.int(4)
+                cr_tok = u9.int(5)
+                think_tok = u9.int(9)
+                if in_tok == 0 and out_tok == 0 and cr_tok == 0 and cw_tok == 0:
+                    continue
+                u_enum = u9.int(1) or s_enum
+                req_ident = sticky_orch_slug or latest_planner_slug or _resolve_enum_slug(s_enum, lookup) or _resolve_enum_slug(u_enum, lookup)
+                u7 = u9.str(7)
+                u6 = u9.int(6)
+                route_channel = "bot" if u7.startswith("bot-") else ("vertex" if u6 in (24, 26) else "gateway")
+                out[STEP_FALLBACK_IDX_OFFSET + sidx] = _build_call_fingerprint(
+                    req_ident=req_ident,
+                    resp_model="",
+                    exec_enum=u_enum,
+                    m20_enum="",
+                    route_channel=route_channel,
+                    dur_s=s_dur,
+                    ttft_s=0.0,
+                    out_tok=out_tok,
+                    think_tok=think_tok,
+                    lookup=lookup,
+                    is_worker_route=bool(sticky_orch_slug),
+                )
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+    return out
+
+
+def summarize_fingerprints(fps: list[dict]) -> dict:
+    """Aggregate per-call model fingerprints into session-level dilution & routing metrics."""
+    total = len(fps)
+    verified_cnt = 0
+    unverified_cnt = 0
+    trial_cnt = 0
+    downgraded_cnt = 0
+    suspect_cnt = 0
+    hydrogen_cnt = 0
+    hydrogen_sub_cnt = 0
+    tps_vals: list[float] = []
+    req_counts: dict[str, tuple[int, str, int]] = {}
+    exec_groups: dict[str, dict] = {}
+
+    for fp in fps:
+        st = fp.get("status") or "unverified"
+        if st == "verified":
+            verified_cnt += 1
+        elif st == "trial":
+            trial_cnt += 1
+        elif st == "downgraded":
+            downgraded_cnt += 1
+        elif st == "suspect":
+            suspect_cnt += 1
+        else:
+            unverified_cnt += 1
+
+        if fp.get("is_hydrogen"):
+            hydrogen_cnt += 1
+        if fp.get("is_hydrogen_sub"):
+            hydrogen_sub_cnt += 1
+
+        tps = float(fp.get("tok_per_sec") or 0.0)
+        if tps > 0:
+            tps_vals.append(tps)
+
+        rfam = str(fp.get("requested_family") or "unknown")
+        rlbl = str(fp.get("requested_label") or "Unknown")
+        rtier = int(fp.get("requested_tier") or 0)
+        prev_r = req_counts.get(rfam)
+        req_counts[rfam] = ((prev_r[0] if prev_r else 0) + 1, rlbl, rtier)
+
+        resp_m = str(fp.get("response_model") or "")
+        enum_id = int(fp.get("enum_id") or 0)
+        efam = str(fp.get("executed_family") or "unknown")
+        elbl = str(fp.get("executed_label") or "Unknown")
+        gkey = f"{resp_m or efam}#{enum_id}"
+        grp = exec_groups.get(gkey)
+        if grp is None:
+            grp = {
+                "key": gkey,
+                "response_model": resp_m,
+                "executed_slug": str(fp.get("executed_slug") or ""),
+                "executed_family": efam,
+                "executed_label": elbl,
+                "enum_id": enum_id,
+                "calls": 0,
+                "diluted_calls": 0,
+                "is_trial": bool(fp.get("is_trial")),
+                "resp_verified": bool(fp.get("resp_verified")),
+                "_tps": [],
+            }
+            exec_groups[gkey] = grp
+        grp["calls"] += 1
+        if fp.get("is_diluted"):
+            grp["diluted_calls"] += 1
+        if tps > 0:
+            grp["_tps"].append(tps)
+
+    diluted_cnt = downgraded_cnt + suspect_cnt
+    primary_fam, primary_lbl, primary_tier = "unknown", "Unknown", 0
+    if req_counts:
+        best_fam = max(req_counts.items(), key=lambda kv: (kv[1][0], kv[1][2]))
+        primary_fam = best_fam[0]
+        primary_lbl = best_fam[1][1]
+        primary_tier = best_fam[1][2]
+
+    by_executed: list[dict] = []
+    for grp in exec_groups.values():
+        gtps = grp.pop("_tps")
+        grp["share_pct"] = round(grp["calls"] / total * 100.0, 1) if total > 0 else 0.0
+        grp["avg_tok_per_sec"] = round(sum(gtps) / len(gtps), 1) if gtps else 0.0
+        grp["is_diluted"] = grp["diluted_calls"] > 0
+        by_executed.append(grp)
+    by_executed.sort(key=lambda g: (-g["calls"], g["enum_id"]))
+
+    return {
+        "total_calls": total,
+        "verified_calls": verified_cnt,
+        "unverified_calls": unverified_cnt,
+        "trial_calls": trial_cnt,
+        "downgraded_calls": downgraded_cnt,
+        "suspect_calls": suspect_cnt,
+        "diluted_calls": diluted_cnt,
+        "dilution_rate_pct": round(diluted_cnt / total * 100.0, 1) if total > 0 else 0.0,
+        "hydrogen_calls": hydrogen_cnt,
+        "hydrogen_rate_pct": round(hydrogen_cnt / total * 100.0, 1) if total > 0 else 0.0,
+        "hydrogen_sub_calls": hydrogen_sub_cnt,
+        "avg_tok_per_sec": round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else 0.0,
+        "primary_requested_family": primary_fam,
+        "primary_requested_label": primary_lbl,
+        "primary_requested_tier": primary_tier,
+        "by_executed": by_executed,
+    }
+
+
 def aggregate_session(
     db_path: Path,
     rules: list[dict],
@@ -1161,11 +1698,13 @@ def aggregate_session(
     aliases = load_model_catalog(catalog_file)
     allowed_set = resolve_account_filter_set(ledger, account_mode, account_filter)
     parsed = parse_db_events(db_path, aliases=aliases)
+    fp_map = extract_db_fingerprints(db_path, aliases=aliases)
     events = parsed["events"]
     conv_id = db_path.stem
     summary = empty_bucket()
     by_model: dict[str, dict] = {}
     recent_calls: list[dict] = []
+    self_fps: list[dict] = []
     session_accounts: list[str] = []
 
     started_at = 0
@@ -1203,6 +1742,22 @@ def aggregate_session(
             by_model[mkey] = mb
         add_to_bucket(mb, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
 
+        call_fp = fp_map.get(gen_idx)
+        if call_fp is None:
+            call_fp = _build_call_fingerprint(
+                req_ident=slug or mkey,
+                resp_model="",
+                exec_enum=0,
+                m20_enum="",
+                route_channel="gateway",
+                dur_s=0.0,
+                ttft_s=0.0,
+                out_tok=out_tok,
+                think_tok=think_tok,
+                lookup=aliases,
+            )
+        self_fps.append(call_fp)
+
         total_in = in_tok + cr_tok + cw_tok
         hit_rate = (cr_tok / total_in * 100.0) if total_in > 0 else 0.0
         recent_calls.append({
@@ -1220,11 +1775,13 @@ def aggregate_session(
             "cache_hit_rate": round(hit_rate, 1),
             "cost_usd": round(cost, 6),
             "cache_savings_usd": round(savings, 6),
+            "fingerprint": call_fp,
         })
 
     models_list = [finalize_bucket(b) for b in by_model.values()]
     models_list.sort(key=lambda x: x["cost_usd"], reverse=True)
     self_summary = finalize_bucket(summary)
+    self_fp_summary = summarize_fingerprints(self_fps)
 
     swarm_obj = None
     if include_swarm:
@@ -1235,11 +1792,15 @@ def aggregate_session(
             swarm_summary = empty_bucket()
             swarm_by_model: dict[str, dict] = {}
             members_out: list[dict] = []
+            member_Payloads: list[tuple[str, str, bool, list[list], dict[int, dict]]] = []
+            root_fp_summary: dict | None = None
 
             for mid in member_ids:
                 mp = conv_dir / f"{mid}.db"
                 if not mp.is_file():
                     continue
+                is_root = mid == root_id
+                display_role = "Coordinator" if is_root else (names_map.get(mid) or mid[:8])
                 if mid == self_id:
                     m_sum = self_summary
                     m_models = [x["display_name"] for x in models_list]
@@ -1247,9 +1808,13 @@ def aggregate_session(
                         ev for ev in events
                         if matches_account_filter(event_account(ledger, conv_id, ev[0]), account_mode, account_filter, allowed_set)
                     ]
+                    m_fp_map = fp_map
+                    if is_root:
+                        root_fp_summary = self_fp_summary
                 else:
                     try:
                         m_parsed = parse_db_events(mp, aliases=aliases)
+                        m_fp_map = extract_db_fingerprints(mp, aliases=aliases)
                     except (sqlite3.Error, OSError):
                         continue
                     m_events = [
@@ -1258,16 +1823,23 @@ def aggregate_session(
                     ]
                     mb_total = empty_bucket()
                     m_model_names: list[str] = []
+                    m_fps_local: list[dict] = []
                     for ev in m_events:
-                        _, _, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
+                        e_idx, _, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
                         pricing = resolve_pricing(slug, rules, aliases)
                         cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
                         add_to_bucket(mb_total, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
                         mkey = disp or slug or "Unknown Model"
                         if mkey not in m_model_names:
                             m_model_names.append(mkey)
+                        if e_idx in m_fp_map:
+                            m_fps_local.append(m_fp_map[e_idx])
                     m_sum = finalize_bucket(mb_total)
                     m_models = m_model_names
+                    if is_root:
+                        root_fp_summary = summarize_fingerprints(m_fps_local)
+
+                member_Payloads.append((mid, display_role, is_root, m_events, m_fp_map))
 
                 for ev in m_events:
                     _, _, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
@@ -1290,8 +1862,6 @@ def aggregate_session(
                         swarm_by_model[mkey] = smb
                     add_to_bucket(smb, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
 
-                is_root = mid == root_id
-                display_role = "Coordinator" if is_root else (names_map.get(mid) or mid[:8])
                 members_out.append({
                     "id": mid,
                     "name": display_role,
@@ -1306,6 +1876,74 @@ def aggregate_session(
                 })
 
             if len(members_out) > 1:
+                root_tier = int((root_fp_summary or {}).get("primary_requested_tier") or 0)
+                root_fam = str((root_fp_summary or {}).get("primary_requested_family") or "unknown")
+                root_lbl = str((root_fp_summary or {}).get("primary_requested_label") or "Coordinator")
+                swarm_fps: list[dict] = []
+                swarm_recent: list[dict] = []
+
+                for mid, display_role, is_root, m_events, m_fp_map in member_Payloads:
+                    for ev in m_events:
+                        e_idx, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
+                        ev_acc = event_account(ledger, mid, e_idx)
+                        pricing = resolve_pricing(slug, rules, aliases)
+                        cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
+                        mkey = disp or slug or "Unknown Model"
+                        base_fp = m_fp_map.get(e_idx) or _build_call_fingerprint(
+                            req_ident=slug or mkey,
+                            resp_model="",
+                            exec_enum=0,
+                            m20_enum="",
+                            route_channel="gateway",
+                            dur_s=0.0,
+                            ttft_s=0.0,
+                            out_tok=out_tok,
+                            think_tok=think_tok,
+                            lookup=aliases,
+                        )
+                        sw_fp = dict(base_fp)
+                        # If Coordinator is Pro/Neon/Carbon (Tier >= 3) and a child subagent ran Hydrogen/Flash,
+                        # surface it as Swarm worker Hydrogen dilution in Whole-Swarm scope.
+                        if (
+                            not is_root
+                            and root_tier >= 3
+                            and sw_fp.get("executed_tier", 0) > 0
+                            and sw_fp["executed_tier"] < root_tier
+                            and sw_fp.get("executed_family") in ("hydrogen", "flash")
+                            and not sw_fp.get("is_diluted")
+                        ):
+                            sw_fp["status"] = "downgraded"
+                            sw_fp["is_diluted"] = True
+                            sw_fp["is_hydrogen_sub"] = True
+                            sw_fp["is_worker_route"] = True
+                            sw_fp["requested_family"] = root_fam
+                            sw_fp["requested_label"] = root_lbl
+                            sw_fp["requested_tier"] = root_tier
+                        swarm_fps.append(sw_fp)
+
+                        total_in = in_tok + cr_tok + cw_tok
+                        hit_rate = (cr_tok / total_in * 100.0) if total_in > 0 else 0.0
+                        swarm_recent.append({
+                            "idx": e_idx,
+                            "timestamp": ts,
+                            "account": ev_acc,
+                            "member_id": mid,
+                            "member_name": display_role,
+                            "model_id": slug,
+                            "display_name": mkey,
+                            "input_tokens": in_tok,
+                            "cache_read_tokens": cr_tok,
+                            "cache_write_tokens": cw_tok,
+                            "output_tokens": out_tok,
+                            "thinking_tokens": think_tok,
+                            "response_tokens": resp_tok,
+                            "cache_hit_rate": round(hit_rate, 1),
+                            "cost_usd": round(cost, 6),
+                            "cache_savings_usd": round(savings, 6),
+                            "fingerprint": sw_fp,
+                        })
+
+                swarm_recent.sort(key=lambda c: (c["timestamp"], c["idx"]), reverse=True)
                 members_out.sort(key=lambda x: (0 if x["is_root"] else 1, -x["cost_usd"], x["name"]))
                 swarm_models_list = [finalize_bucket(b) for b in swarm_by_model.values()]
                 swarm_models_list.sort(key=lambda x: x["cost_usd"], reverse=True)
@@ -1316,6 +1954,8 @@ def aggregate_session(
                     "summary": finalize_bucket(swarm_summary),
                     "by_model": swarm_models_list,
                     "members": members_out,
+                    "fingerprint_summary": summarize_fingerprints(swarm_fps),
+                    "recent_calls": swarm_recent[:25],
                 }
 
     return {
@@ -1328,6 +1968,7 @@ def aggregate_session(
         "session_accounts": session_accounts,
         "summary": self_summary,
         "by_model": models_list,
+        "fingerprint_summary": self_fp_summary,
         "recent_calls": list(reversed(recent_calls[-25:])),
         "swarm": swarm_obj,
     }

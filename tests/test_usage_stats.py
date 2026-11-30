@@ -68,11 +68,19 @@ def make_db(path: Path, calls: list[dict], title: str = "Build feature") -> None
             f(3, c.get("out", 0)),
             f(4, c.get("cw", 0)),
             f(5, c.get("cr", 0)),
+            f(6, c["u6"]) if c.get("u6") else b"",
+            f(7, c["u7"]) if c.get("u7") else b"",
             f(9, c.get("think", 0)),
         )
+        m20_pb = f(20, m(f(1, "model_enum"), f(2, c["m20_enum"]))) if c.get("m20_enum") else b""
+        d11_pb = f(11, f(1, int(c["ttft_s"]))) if c.get("ttft_s") else b""
+        d12_pb = f(12, f(1, int(c["stream_s"]))) if c.get("stream_s") else b""
         chat_pb = m(
             f(4, usage_pb),
+            d11_pb,
+            d12_pb,
             f(19, c.get("resp_model", "")) if c.get("resp_model") else b"",
+            m20_pb,
             f(21, c.get("display", "")) if c.get("display") else b"",
         )
         packed_steps = varint(step_idx) + varint(step_idx + 1)
@@ -399,6 +407,82 @@ class UsageStatsTest(unittest.TestCase):
         self.assertEqual(q_split["windows"]["claude-5h"]["est_method"], "manual_cap")
         self.assertAlmostEqual(q_split["windows"]["claude-5h"]["est_total_usd"], 22.00, places=2)
         self.assertAlmostEqual(q_split["windows"]["claude-5h"]["est_remaining_usd"], 22.00, places=2)
+
+    def test_model_fingerprint_pure_vs_hydrogen_dilution(self):
+        """Verify pure Neon fingerprint (0% dilution) vs Neon session diluted with Hydrogen turns."""
+        now = 1_750_100_000
+        pure_db = self.app_dir / "50000000-0000-0000-0000-000000000001.db"
+        make_db(pure_db, [
+            {"ts": now - 60, "m20_enum": "MODEL_PLACEHOLDER_M532", "resp_model": "gemini-4-neon",
+             "display": "Gemini 4 Neon (High)", "enum_id": 1532, "u6": 24, "ttft_s": 6, "stream_s": 4,
+             "in": 10_000, "out": 450, "think": 200},
+            {"ts": now - 20, "planner": "gemini-4-neon-high", "m20_enum": "MODEL_PLACEHOLDER_M532",
+             "resp_model": "gemini-4-neon", "display": "Gemini 4 Neon (High)", "enum_id": 1532, "u6": 24,
+             "ttft_s": 5, "stream_s": 5, "in": 12_000, "out": 500, "think": 220},
+        ])
+        res_pure = usage_stats.aggregate_session(pure_db, self.rules, include_swarm=False)
+        fp_pure = res_pure["fingerprint_summary"]
+        self.assertEqual(fp_pure["total_calls"], 2)
+        self.assertEqual(fp_pure["verified_calls"], 2)
+        self.assertEqual(fp_pure["diluted_calls"], 0)
+        self.assertEqual(fp_pure["dilution_rate_pct"], 0.0)
+        self.assertEqual(res_pure["recent_calls"][0]["fingerprint"]["status"], "verified")
+        self.assertAlmostEqual(res_pure["recent_calls"][0]["fingerprint"]["tok_per_sec"], 50.0, places=1)
+
+        # Mixed Neon session: 2 pure Neon turns + 1 silent Hydrogen backend substitution + 1 Orchestrator Hydrogen worker
+        mixed_db = self.app_dir / "50000000-0000-0000-0000-000000000002.db"
+        make_db(mixed_db, [
+            {"ts": now - 90, "m20_enum": "MODEL_PLACEHOLDER_M532", "resp_model": "gemini-4-neon",
+             "display": "Gemini 4 Neon (High)", "enum_id": 1532, "u6": 24, "ttft_s": 8, "stream_s": 2,
+             "in": 10_000, "out": 400, "think": 180},
+            # Requested Neon (#1532), but upstream response_model returned gemini-4-hydrogen (#1526)
+            {"ts": now - 60, "m20_enum": "MODEL_PLACEHOLDER_M532", "resp_model": "gemini-4-hydrogen",
+             "display": "Gemini 4 Neon (High)", "enum_id": 1526, "u6": 24, "ttft_s": 2, "stream_s": 2,
+             "in": 10_000, "out": 400, "think": 20},
+            # Orchestrator (Neon) delegating to Hydrogen worker (#1669)
+            {"ts": now - 30, "planner": "gemini-pro-orchestrator-neon", "m20_enum": "MODEL_PLACEHOLDER_M669",
+             "resp_model": "gemini-4-hydrogen", "display": "Gemini 4 Hydrogen (Orchestrator)", "enum_id": 1669,
+             "u7": "bot-worker-1", "ttft_s": 2, "stream_s": 1, "in": 10_000, "out": 360, "think": 0},
+            {"ts": now - 10, "planner": "gemini-pro-orchestrator-neon", "m20_enum": "MODEL_PLACEHOLDER_M537",
+             "resp_model": "gemini-4-neon", "display": "Orchestrator (Neon)", "enum_id": 1532, "u6": 24,
+             "ttft_s": 6, "stream_s": 4, "in": 10_000, "out": 420, "think": 210},
+        ])
+        res_mix = usage_stats.aggregate_session(mixed_db, self.rules, include_swarm=False)
+        fp_mix = res_mix["fingerprint_summary"]
+        self.assertEqual(fp_mix["total_calls"], 4)
+        self.assertEqual(fp_mix["diluted_calls"], 2)
+        self.assertEqual(fp_mix["hydrogen_sub_calls"], 2)
+        self.assertAlmostEqual(fp_mix["dilution_rate_pct"], 50.0, places=1)
+        # Recent calls are newest-first: idx 3 (pure), idx 2 (downgraded worker), idx 1 (downgraded Neon->Hydrogen)
+        self.assertEqual(res_mix["recent_calls"][0]["fingerprint"]["status"], "verified")
+        self.assertEqual(res_mix["recent_calls"][1]["fingerprint"]["status"], "downgraded")
+        self.assertTrue(res_mix["recent_calls"][1]["fingerprint"]["is_hydrogen_sub"])
+        self.assertEqual(res_mix["recent_calls"][2]["fingerprint"]["status"], "downgraded")
+        self.assertEqual(res_mix["recent_calls"][2]["fingerprint"]["requested_family"], "neon")
+        self.assertEqual(res_mix["recent_calls"][2]["fingerprint"]["executed_family"], "hydrogen")
+
+    def test_model_fingerprint_trial_and_suspect_speed(self):
+        """Verify -trial tag (not counted as dilution) and unverified 0-thinking Hydrogen-speed suspect detection."""
+        now = 1_750_120_000
+        db = self.app_dir / "50000000-0000-0000-0000-000000000003.db"
+        make_db(db, [
+            # Argon returning gemini-4-argon-trial -> trial status, not diluted
+            {"ts": now - 50, "m20_enum": "MODEL_PLACEHOLDER_M417", "resp_model": "gemini-4-argon-trial",
+             "display": "Gemini 4 Argon (High)", "enum_id": 1417, "u7": "bot-a", "ttft_s": 4, "stream_s": 6,
+             "in": 8_000, "out": 300, "think": 120},
+            # Neon XHigh with stripped resp_model, 0 thinking tokens, and 150 tok/s speed -> suspect
+            {"ts": now - 10, "planner": "gemini-4-neon-xhigh", "m20_enum": "MODEL_PLACEHOLDER_M468",
+             "resp_model": "", "display": "Gemini 4 Neon (XHigh)", "enum_id": 1468, "u7": "bot-b",
+             "ttft_s": 1, "stream_s": 1, "in": 8_000, "out": 300, "think": 0},
+        ])
+        res = usage_stats.aggregate_session(db, self.rules, include_swarm=False)
+        fp = res["fingerprint_summary"]
+        self.assertEqual(fp["trial_calls"], 1)
+        self.assertEqual(fp["suspect_calls"], 1)
+        self.assertEqual(fp["diluted_calls"], 1)
+        self.assertAlmostEqual(fp["dilution_rate_pct"], 50.0, places=1)
+        self.assertEqual(res["recent_calls"][0]["fingerprint"]["status"], "suspect")
+        self.assertEqual(res["recent_calls"][1]["fingerprint"]["status"], "trial")
 
 
 if __name__ == "__main__":
