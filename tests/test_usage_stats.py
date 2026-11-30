@@ -554,6 +554,60 @@ class UsageStatsTest(unittest.TestCase):
         self.assertEqual(res_st["fingerprint_summary"]["throttled_calls"], 3)
         self.assertEqual(res_st["fingerprint_summary"]["suspect_calls"], 3)
 
+    def test_quota_burn_multiplier_bug_and_session_billing_anomalies(self):
+        """Detect cache-busting spikes, 0-output billed calls, rapid retries, and 2x-6x server quota drain bugs."""
+        now = 1_750_200_000
+        bill_db = self.app_dir / "60000000-0000-0000-0000-000000000001.db"
+        make_db(bill_db, [
+            # 0: Initial 40k context turn
+            {"ts": now - 120, "planner": "gemini-4-carbon-high", "resp_model": "gemini-4-carbon",
+             "display": "Gemini 4 Carbon (High)", "enum_id": 1427, "in": 40_000, "cr": 0, "out": 500, "think": 200},
+            # 1: Healthy cached continuation turn (90% hit)
+            {"ts": now - 90, "planner": "gemini-4-carbon-high", "resp_model": "gemini-4-carbon",
+             "display": "Gemini 4 Carbon (High)", "enum_id": 1427, "in": 5_000, "cr": 45_000, "out": 400, "think": 150},
+            # 2: Cache-busted continuation turn (50k uncached input, 0 cache hit!)
+            {"ts": now - 50, "planner": "gemini-4-carbon-high", "resp_model": "gemini-4-carbon",
+             "display": "Gemini 4 Carbon (High)", "enum_id": 1427, "in": 52_000, "cr": 0, "out": 300, "think": 120},
+            # 3: Empty 0-output timeout that still billed 55k tokens
+            {"ts": now - 20, "planner": "gemini-4-carbon-high", "resp_model": "gemini-4-carbon",
+             "display": "Gemini 4 Carbon (High)", "enum_id": 1427, "in": 5_000, "cr": 50_000, "out": 0, "think": 0},
+            # 4: Rapid retry 2 seconds later after 0-output turn
+            {"ts": now - 18, "planner": "gemini-4-carbon-high", "resp_model": "gemini-4-carbon",
+             "display": "Gemini 4 Carbon (High)", "enum_id": 1427, "in": 5_000, "cr": 50_000, "out": 450, "think": 180},
+        ])
+        res = usage_stats.aggregate_session(bill_db, self.rules, include_swarm=False)
+        bd = res["billing_diagnostics"]
+        self.assertEqual(bd["cache_bust_calls"], 1)
+        self.assertGreater(bd["cache_bust_extra_usd"], 0.10)
+        self.assertEqual(bd["empty_billed_calls"], 1)
+        self.assertEqual(bd["rapid_retry_calls"], 1)
+        self.assertEqual(bd["anomaly_calls"], 3)
+
+        # Server quota drain multiplier test:
+        # Clear previous test DBs or use dedicated account ledger filter so only drain_db is counted.
+        drain_db = self.app_dir / "60000000-0000-0000-0000-000000000002.db"
+        # 1M cached Carbon ($0.20) + 200k uncached Carbon ($0.80) = $1.00 actual cost, $3.80 cache savings ($4.80 uncached equiv)
+        make_db(drain_db, [
+            {"ts": now - 60, "planner": "gemini-4-carbon-high", "in": 200_000, "cr": 1_000_000, "out": 0},
+        ])
+        ledger = {
+            "version": 1,
+            "accounts": {"user_drain@example.com": {"email": "user_drain@example.com"}},
+            "events": {"60000000-0000-0000-0000-000000000002:0": "user_drain@example.com"},
+        }
+        # Normal reference cap = $20.00, yet $1.00 spend drained 24% -> observed_cap = $4.17 -> 4.8x spike (matches $4.80 uncached!)
+        q_spike = usage_stats.aggregate_quota_windows(
+            self.app_dir,
+            [{"id": "gemini-5h", "pool": "gemini", "duration_sec": 18000, "party_size": 1,
+              "learned_cap_usd": 20.00, "next_reset_ts": now + 10000, "used_pct": 24.0, "source": "live"}],
+            self.rules, self.cache_file, now_ts=now,
+            ledger=ledger, account_mode="account", account_filter="user_drain@example.com",
+        )
+        w_sp = q_spike["windows"]["gemini-5h"]
+        self.assertEqual(w_sp["burn_status"], "spike")
+        self.assertAlmostEqual(w_sp["burn_multiplier"], 4.80, places=1)
+        self.assertTrue(w_sp["suspect_uncached_billing"])
+
 
 if __name__ == "__main__":
     unittest.main()

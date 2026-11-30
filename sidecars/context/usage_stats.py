@@ -1904,6 +1904,152 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
     }
 
 
+def analyze_session_billing(
+    ordered_calls: list[dict],
+    rules: list[dict],
+    aliases: dict[str, tuple[str, str]] | None = None,
+) -> dict:
+    """Detect local billing anomalies (cache-busting spikes, 0-output billed calls, rapid retry loops) with 0 token cost."""
+    cache_bust_cnt = 0
+    cache_bust_extra = 0.0
+    empty_cnt = 0
+    empty_usd = 0.0
+    retry_cnt = 0
+    flagged_cnt = 0
+
+    total_actual_usd = 0.0
+    total_ideal_usd = 0.0
+    total_in_all = 0
+
+    prev_total_in = 0
+    prev_ts = 0
+    prev_out = 999
+    prev_model = ""
+
+    for idx_pos, c in enumerate(ordered_calls):
+        in_t = int(c.get("input_tokens") or 0)
+        cr_t = int(c.get("cache_read_tokens") or 0)
+        cw_t = int(c.get("cache_write_tokens") or 0)
+        out_t = int(c.get("output_tokens") or 0)
+        ts = int(c.get("timestamp") or 0)
+        cur_model = str(c.get("display_name") or c.get("model_id") or "")
+        cost = float(c.get("cost_usd") or 0.0)
+        hit = float(c.get("cache_hit_rate") or 0.0)
+        tot_in = in_t + cr_t + cw_t
+        total_in_all += tot_in
+        total_actual_usd += cost
+
+        pricing = resolve_pricing(str(c.get("model_id") or ""), rules, aliases)
+        p_in = float(pricing["input"])
+        p_cr = float(pricing["cache_read"])
+
+        if idx_pos == 0 or tot_in < 10_000:
+            total_ideal_usd += cost
+        else:
+            ideal_cr = int(tot_in * 0.85)
+            ideal_in = max(0, tot_in - ideal_cr - cw_t)
+            ideal_cost, _ = compute_cost(ideal_in, ideal_cr, cw_t, out_t, pricing)
+            total_ideal_usd += min(cost, ideal_cost)
+
+        flags: list[str] = []
+        # 1. Warm cache-busting bug: same model, active <=4.5min window (not idle TTL expiry), context didn't compact, yet hit <25%
+        if (
+            idx_pos >= 1
+            and prev_model == cur_model
+            and prev_ts > 0
+            and 0 <= (ts - prev_ts) <= 270
+            and prev_total_in >= 20_000
+            and tot_in >= max(25_000, int(prev_total_in * 0.7))
+            and in_t >= 20_000
+            and hit < 25.0
+        ):
+            expected_cached_tok = max(0, int(min(prev_total_in, tot_in) * 0.85) - cr_t)
+            extra = max(0.0, expected_cached_tok * max(0.0, p_in - p_cr) / 1_000_000.0)
+            if extra > 0.005:
+                flags.append("cache_bust")
+                cache_bust_cnt += 1
+                cache_bust_extra += extra
+
+        # 2. Empty / timed-out response that still billed significant input tokens
+        if out_t == 0 and tot_in >= 4_000 and cost > 0:
+            flags.append("empty_billed")
+            empty_cnt += 1
+            empty_usd += cost
+
+        # 3. Rapid retry loop within <= 4s after an aborted / tiny-output turn
+        if (
+            idx_pos >= 1
+            and prev_ts > 0
+            and 0 <= (ts - prev_ts) <= 4
+            and prev_out < 30
+            and tot_in >= 15_000
+        ):
+            flags.append("rapid_retry")
+            retry_cnt += 1
+
+        c["billing_flags"] = flags
+        if flags:
+            flagged_cnt += 1
+
+        prev_total_in = tot_in
+        prev_ts = ts
+        prev_out = out_t
+        prev_model = cur_model
+
+    cache_mult = (
+        round(total_actual_usd / total_ideal_usd, 2)
+        if len(ordered_calls) >= 3 and total_in_all >= 60_000 and total_ideal_usd > 0.001
+        else 1.0
+    )
+
+    return {
+        "total_calls": len(ordered_calls),
+        "anomaly_calls": flagged_cnt,
+        "cache_bust_calls": cache_bust_cnt,
+        "cache_bust_extra_usd": round(cache_bust_extra, 4),
+        "empty_billed_calls": empty_cnt,
+        "empty_billed_usd": round(empty_usd, 4),
+        "rapid_retry_calls": retry_cnt,
+        "extra_burn_usd": round(cache_bust_extra + empty_usd, 4),
+        "cache_miss_mult": max(1.0, cache_mult),
+    }
+
+
+def merge_billing_diagnostics(diags: list[dict]) -> dict:
+    if not diags:
+        return {
+            "total_calls": 0,
+            "anomaly_calls": 0,
+            "cache_bust_calls": 0,
+            "cache_bust_extra_usd": 0.0,
+            "empty_billed_calls": 0,
+            "empty_billed_usd": 0.0,
+            "rapid_retry_calls": 0,
+            "extra_burn_usd": 0.0,
+            "cache_miss_mult": 1.0,
+        }
+    tot_calls = sum(int(d.get("total_calls") or 0) for d in diags)
+    weighted_mult = 1.0
+    if tot_calls > 0:
+        weighted_mult = round(
+            sum(float(d.get("cache_miss_mult") or 1.0) * int(d.get("total_calls") or 0) for d in diags) / tot_calls,
+            2,
+        )
+    cb_usd = sum(float(d.get("cache_bust_extra_usd") or 0.0) for d in diags)
+    em_usd = sum(float(d.get("empty_billed_usd") or 0.0) for d in diags)
+    return {
+        "total_calls": tot_calls,
+        "anomaly_calls": sum(int(d.get("anomaly_calls") or 0) for d in diags),
+        "cache_bust_calls": sum(int(d.get("cache_bust_calls") or 0) for d in diags),
+        "cache_bust_extra_usd": round(cb_usd, 4),
+        "empty_billed_calls": sum(int(d.get("empty_billed_calls") or 0) for d in diags),
+        "empty_billed_usd": round(em_usd, 4),
+        "rapid_retry_calls": sum(int(d.get("rapid_retry_calls") or 0) for d in diags),
+        "extra_burn_usd": round(cb_usd + em_usd, 4),
+        "cache_miss_mult": max(1.0, weighted_mult),
+    }
+
+
 def aggregate_session(
     db_path: Path,
     rules: list[dict],
@@ -2000,6 +2146,7 @@ def aggregate_session(
     models_list.sort(key=lambda x: x["cost_usd"], reverse=True)
     self_summary = finalize_bucket(summary)
     self_fp_summary = summarize_fingerprints(self_fps)
+    self_billing = analyze_session_billing(recent_calls, rules, aliases)
 
     swarm_obj = None
     if include_swarm:
@@ -2099,8 +2246,10 @@ def aggregate_session(
                 root_lbl = str((root_fp_summary or {}).get("primary_requested_label") or "Coordinator")
                 swarm_fps: list[dict] = []
                 swarm_recent: list[dict] = []
+                swarm_bill_diags: list[dict] = []
 
                 for mid, display_role, is_root, m_events, m_fp_map in member_Payloads:
+                    member_ordered_calls: list[dict] = []
                     for ev in m_events:
                         e_idx, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
                         ev_acc = event_account(ledger, mid, e_idx)
@@ -2140,7 +2289,7 @@ def aggregate_session(
 
                         total_in = in_tok + cr_tok + cw_tok
                         hit_rate = (cr_tok / total_in * 100.0) if total_in > 0 else 0.0
-                        swarm_recent.append({
+                        c_obj = {
                             "idx": e_idx,
                             "timestamp": ts,
                             "account": ev_acc,
@@ -2158,7 +2307,11 @@ def aggregate_session(
                             "cost_usd": round(cost, 6),
                             "cache_savings_usd": round(savings, 6),
                             "fingerprint": sw_fp,
-                        })
+                        }
+                        member_ordered_calls.append(c_obj)
+                        swarm_recent.append(c_obj)
+
+                    swarm_bill_diags.append(analyze_session_billing(member_ordered_calls, rules, aliases))
 
                 swarm_recent.sort(key=lambda c: (c["timestamp"], c["idx"]), reverse=True)
                 members_out.sort(key=lambda x: (0 if x["is_root"] else 1, -x["cost_usd"], x["name"]))
@@ -2172,6 +2325,7 @@ def aggregate_session(
                     "by_model": swarm_models_list,
                     "members": members_out,
                     "fingerprint_summary": summarize_fingerprints(swarm_fps),
+                    "billing_diagnostics": merge_billing_diagnostics(swarm_bill_diags),
                     "recent_calls": swarm_recent[:80],
                 }
 
@@ -2186,6 +2340,7 @@ def aggregate_session(
         "summary": self_summary,
         "by_model": models_list,
         "fingerprint_summary": self_fp_summary,
+        "billing_diagnostics": self_billing,
         "recent_calls": list(reversed(recent_calls[-80:])),
         "swarm": swarm_obj,
     }
@@ -2645,6 +2800,29 @@ def aggregate_quota_windows(
         per_person_remaining_usd = None
         est_method = "shared" if party_size > 1 else "window"
         low_confidence = False
+
+        has_delta = False
+        delta_pct = 0.0
+        delta_total = 0.0
+        sym_total = 0.0
+        observed_cap_usd: float | None = None
+        if used_pct is not None and used_pct > 0 and spent_usd > 0:
+            sym_total = (spent_usd * party_size) / (used_pct / 100.0)
+            has_delta = (
+                baseline_ts is not None
+                and baseline_pct is not None
+                and baseline_pct >= 2.0
+                and pre_base_cost < 0.01
+                and (used_pct - baseline_pct) >= 2.0
+                and post_base_cost > 0
+            )
+            if has_delta:
+                delta_pct = used_pct - float(baseline_pct or 0.0)
+                delta_total = post_base_cost / (delta_pct / 100.0)
+                observed_cap_usd = max(sym_total, delta_total) if party_size > 1 else delta_total
+            else:
+                observed_cap_usd = sym_total
+
         if manual_cap_usd is not None and manual_cap_usd > 0:
             est_total_usd = round(manual_cap_usd, 4)
             est_method = "manual_cap"
@@ -2661,31 +2839,16 @@ def aggregate_quota_windows(
                 est_remaining_usd = round(max(0.0, est_total_usd - pool_est_spent_usd), 4)
             per_person_remaining_usd = round(est_remaining_usd / party_size, 4)
         elif used_pct is not None and used_pct > 0:
-            if spent_usd > 0:
-                sym_total = (spent_usd * party_size) / (used_pct / 100.0)
-                has_delta = (
-                    baseline_ts is not None
-                    and baseline_pct is not None
-                    and baseline_pct >= 2.0
-                    and pre_base_cost < 0.01
-                    and (used_pct - baseline_pct) >= 2.0
-                    and post_base_cost > 0
-                )
+            if spent_usd > 0 and observed_cap_usd is not None:
+                chosen_total = observed_cap_usd
                 if has_delta:
-                    delta_pct = used_pct - baseline_pct
-                    delta_total = post_base_cost / (delta_pct / 100.0)
                     if party_size > 1:
-                        # If a co-rider consumed more than (N-1)/N prior to baseline, delta_total > sym_total;
-                        # if co-riders burned concurrently during delta, sym_total > delta_total.
-                        chosen_total = max(sym_total, delta_total)
                         est_method = "delta" if delta_total >= sym_total else "shared"
                         low_confidence = (delta_pct < 5.0) if delta_total >= sym_total else True
                     else:
-                        chosen_total = delta_total
                         est_method = "delta"
                         low_confidence = delta_pct < 5.0
                 else:
-                    chosen_total = sym_total
                     low_confidence = used_pct < 5.0 or party_size > 1
 
                 est_total_usd = round(chosen_total, 4)
@@ -2716,6 +2879,33 @@ def aggregate_quota_windows(
             per_person_remaining_usd = round(est_remaining_usd / party_size, 4)
             est_method = "learned_cap"
             low_confidence = True
+
+        # Detect server-side quota over-consumption / multiplier bugs (e.g. 2x-10x drain or uncached quota billing)
+        ref_cap_usd = manual_cap_usd if (manual_cap_usd and manual_cap_usd > 0) else (
+            learned_cap_usd if (learned_cap_usd and learned_cap_usd > 0) else None
+        )
+        eff_pct_span = delta_pct if (has_delta and party_size == 1) else (used_pct or 0.0)
+        burn_multiplier: float | None = None
+        burn_status = "calibrating"
+        suspect_uncached_billing = False
+        if (
+            ref_cap_usd is not None
+            and observed_cap_usd is not None
+            and observed_cap_usd > 0
+            and eff_pct_span >= 5.0
+            and (account_mode != "combined" or manual_cap_usd is not None)
+        ):
+            burn_multiplier = round(ref_cap_usd / observed_cap_usd, 2)
+            if burn_multiplier >= 1.6 and fin["cache_savings_usd"] > spent_usd * 0.8 and used_pct and used_pct > 0:
+                uncached_obs = ((spent_usd + fin["cache_savings_usd"]) * party_size) / (used_pct / 100.0)
+                if 0.60 * ref_cap_usd <= uncached_obs <= 1.65 * ref_cap_usd:
+                    suspect_uncached_billing = True
+            if burn_multiplier >= 1.65 and eff_pct_span >= 6.0:
+                burn_status = "spike"
+            elif burn_multiplier >= 1.35 and eff_pct_span >= 6.0:
+                burn_status = "elevated"
+            else:
+                burn_status = "normal"
 
         effective_span = max(1, (next_reset - last_reset) if next_reset is not None else duration)
         elapsed_sec = max(0, now - last_reset)
@@ -2759,6 +2949,11 @@ def aggregate_quota_windows(
             "cli_calls": cli_calls,
             "cli_cost_usd": round(cli_cost_usd, 6),
             "est_total_usd": est_total_usd,
+            "ref_cap_usd": round(ref_cap_usd, 4) if ref_cap_usd is not None else None,
+            "observed_cap_usd": round(observed_cap_usd, 4) if observed_cap_usd is not None else None,
+            "burn_multiplier": burn_multiplier,
+            "burn_status": burn_status,
+            "suspect_uncached_billing": suspect_uncached_billing,
             "manual_cap_usd": round(manual_cap_usd, 4) if manual_cap_usd is not None else None,
             "est_remaining_usd": est_remaining_usd,
             "per_person_remaining_usd": per_person_remaining_usd,

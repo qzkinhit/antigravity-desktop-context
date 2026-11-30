@@ -530,6 +530,35 @@
   }
   .fp-line > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .fp-line > span:last-child { white-space: nowrap; flex-shrink: 0; }
+  .zero-tok-banner {
+    margin: 0 0 10px;
+    padding: 6px 9px;
+    border-radius: 7px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--fg);
+    background: color-mix(in srgb, var(--c-green) 8%, var(--card));
+    border: 1px solid color-mix(in srgb, var(--c-green) 36%, var(--line));
+  }
+  .zero-tok-banner strong { color: var(--c-green); font-weight: 600; }
+  .upd-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin: -4px 0 9px;
+    padding: 6px 9px;
+    font-size: 11px;
+    background: var(--card);
+    border: 1px solid color-mix(in srgb, var(--c-agent) 40%, var(--line));
+    border-radius: 7px;
+  }
+  button.upd-has-new {
+    color: var(--c-green);
+    border-color: color-mix(in srgb, var(--c-green) 55%, transparent);
+    background: color-mix(in srgb, var(--c-green) 10%, transparent);
+  }
 
   .files li { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 3px 0; }
   .files .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -813,9 +842,37 @@
       fpExecSection: '实际后端执行指纹分布',
       fpCallAuditSection: '逐轮指纹与思考链核验',
       fpFilterAll: (n) => `全部 (${n})`,
-      fpFilterAnomaly: (n) => `异常/降智 (${n})`,
+      fpFilterAnomaly: (n) => `异常/多扣 (${n})`,
       fpFilterHydrogen: (n) => `含氢 (${n})`,
-      fpNoAnomalyCalls: '当前筛选下无异常或降智调用记录。',
+      fpNoAnomalyCalls: '当前筛选下无降智或异常扣费记录。',
+      zeroTokTitle: '🛡 0 额外 Token 消耗 · 纯本地只读解析',
+      zeroTokSub: '所有降智核验与额度排查均直接读取本地数据库与快照，绝不发送任何探测请求、不扣一分钱额度。',
+      zeroTokPill: '0 Token 消耗',
+      fpQuotaSection: '💸 额度扣费与多倍消耗异常排查',
+      fpQRowCache: '会话缓存击穿 (未命中导致单轮 5~15x 扣费)',
+      fpQRowEmpty: '空响白扣费 / 4秒内异常连发重试',
+      fpQRowGemini: 'Gemini 池实测扣费倍率 (对比历史/参考上限)',
+      fpQRowClaude: 'Claude / 3P 池实测扣费倍率',
+      fpQCacheHitOk: (p) => `✓ 正常 (命中 ${p}%)`,
+      fpQCacheBustWarn: (n, usd) => `⚠ 击穿 ${n} 次 (多耗 ~${usd})`,
+      fpQEmptyWarn: (e, r, usd) => `⚠ 空响 ${e} 次 · 连发 ${r} 次 (${usd})`,
+      fpQMultOk: (m) => `✓ ${m}x 正常扣点`,
+      fpQMultElevated: (m) => `⚡ ${m}x 消耗偏快`,
+      fpQMultSpike: (m, unc) => `⚠ ${m}x 多倍扣费${unc ? ' (疑似缓存未打折)' : ''}`,
+      fpQCalibrating: '采样积累中 (可在限额页设参考总额)',
+      fpBadgeCacheBust: '💸 缓存击穿',
+      fpBadgeEmptyBill: '💸 空响扣费',
+      fpBadgeRapidRetry: '💸 密集重试',
+      updBtnTitle: '查看插件版本与 GitHub 自动更新设置',
+      updAutoOn: '自动更新: 开',
+      updAutoOff: '自动更新: 关',
+      updCheckNow: '检查更新',
+      updApplyNow: '立即更新',
+      updChecking: '检查中…',
+      updUpToDate: (v) => `当前 v${v} · 已是最新`,
+      updAvailMsg: (v) => `发现新版 v${v}`,
+      updDirtyMsg: (v) => `发现 v${v}（本地有未提交改动，已跳过覆盖）`,
+      updRestartMsg: (v) => `✨ 已拉取 v${v} · 关闭再开启插件即可切换后台`,
       rangeToday: '今天',
       range7d: '近7天',
       range30d: '近30天',
@@ -1108,7 +1165,35 @@
       fpFilterAll: (n) => `All (${n})`,
       fpFilterAnomaly: (n) => `Anomalies (${n})`,
       fpFilterHydrogen: (n) => `Hydrogen (${n})`,
-      fpNoAnomalyCalls: 'No anomalous or degraded calls under this filter.',
+      fpNoAnomalyCalls: 'No degraded or over-billed calls under this filter.',
+      zeroTokTitle: '🛡 0 Extra Token Cost · 100% Local Read-Only',
+      zeroTokSub: 'All nerf & quota-drain checks inspect local SQLite records only — zero probe API calls, zero quota spent.',
+      zeroTokPill: '0 Extra Tokens',
+      fpQuotaSection: '💸 Quota Drain & Over-Billing Audit',
+      fpQRowCache: 'Prompt Cache Busting (5~15x uncached input spike)',
+      fpQRowEmpty: '0-Output Billed Calls / Rapid Retry Loops',
+      fpQRowGemini: 'Gemini Pool Burn Multiplier (vs ref/learned cap)',
+      fpQRowClaude: 'Claude / 3P Pool Burn Multiplier',
+      fpQCacheHitOk: (p) => `✓ Healthy (${p}% hit)`,
+      fpQCacheBustWarn: (n, usd) => `⚠ ${n} busts (+${usd})`,
+      fpQEmptyWarn: (e, r, usd) => `⚠ ${e} empty · ${r} retries (${usd})`,
+      fpQMultOk: (m) => `✓ ${m}x normal`,
+      fpQMultElevated: (m) => `⚡ ${m}x elevated`,
+      fpQMultSpike: (m, unc) => `⚠ ${m}x drain bug${unc ? ' (uncached?)' : ''}`,
+      fpQCalibrating: 'Calibrating (or set Ref Cap in Quota tab)',
+      fpBadgeCacheBust: '💸 Cache Bust',
+      fpBadgeEmptyBill: '💸 0-Out Billed',
+      fpBadgeRapidRetry: '💸 Retry Loop',
+      updBtnTitle: 'Plugin version & GitHub auto-update settings',
+      updAutoOn: 'Auto-update: ON',
+      updAutoOff: 'Auto-update: OFF',
+      updCheckNow: 'Check now',
+      updApplyNow: 'Update now',
+      updChecking: 'Checking…',
+      updUpToDate: (v) => `v${v} · Up to date`,
+      updAvailMsg: (v) => `Update v${v} available`,
+      updDirtyMsg: (v) => `v${v} available (local edits detected, skipped pull)`,
+      updRestartMsg: (v) => `✨ Pulled v${v} · Toggle plugin off/on to reload backend`,
       rangeToday: 'Today',
       range7d: '7D',
       range30d: '30D',
@@ -1224,6 +1309,10 @@
   let pricingDraft = [];
   let pricingStatus = '';
   let editingQuotaId = null; // '5h' | '1w' | null
+  let updateState = null;
+  let loadedUiVersion = '';
+  let showUpdateBar = false;
+  let checkingUpdate = false;
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -1419,6 +1508,16 @@
 
   function navBar() {
     const t = L();
+    const diskVer = updateState?.disk_version || '';
+    const hasUpd = Boolean(updateState?.update_available);
+    const needRestart = Boolean(updateState?.needs_restart);
+    const verText = hasUpd
+      ? `⬆ v${updateState.remote_version || diskVer}`
+      : (needRestart ? `✨ v${diskVer}` : (diskVer ? `v${diskVer}` : 'v1.3'));
+    const verCls = [
+      showUpdateBar ? 'active-pill' : '',
+      (hasUpd || needRestart) ? 'upd-has-new' : '',
+    ].filter(Boolean).join(' ');
     return `
       <div class="nav">
         <div class="tabs">
@@ -1430,8 +1529,43 @@
           <button class="tab${activeTab === 'conversations' ? ' active' : ''}" data-tab="conversations">${esc(t.tabConversations)}</button>
         </div>
         <div class="nav-right">
+          <button class="${verCls} num" id="toggle-upd" title="${esc(t.updBtnTitle)}">${esc(verText)}</button>
           <button class="${activeTab === 'pricing' ? 'active-pill' : ''}" data-tab="pricing" title="${esc(t.ratesTitle)}">${esc(t.ratesBtn)}</button>
           <button id="toggle-lang" title="${esc(t.langTitle)}">${esc(t.langSwitch)}</button>
+        </div>
+      </div>`;
+  }
+
+  function updateBar() {
+    if (!showUpdateBar && !updateState?.needs_restart && !updateState?.update_available) return '';
+    const t = L();
+    const st = updateState || {};
+    const diskVer = st.disk_version || '--';
+    const remoteVer = st.remote_version || diskVer;
+    const autoOn = st.auto_update !== false;
+
+    let msg = t.updUpToDate(diskVer);
+    let msgCls = 'dim';
+    if (st.needs_restart) {
+      msg = t.updRestartMsg(diskVer);
+      msgCls = 'green';
+    } else if (st.update_available && st.dirty_worktree) {
+      msg = t.updDirtyMsg(remoteVer);
+      msgCls = 'amber';
+    } else if (st.update_available) {
+      msg = t.updAvailMsg(remoteVer);
+      msgCls = 'green';
+    }
+
+    const canPullNow = Boolean(st.is_git_repo && st.update_available && !st.dirty_worktree);
+    return `
+      <div class="upd-bar">
+        <span class="${msgCls} num">${esc(msg)}</span>
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+          ${st.is_git_repo !== false ? `<button class="pill${autoOn ? ' active-pill' : ''}" id="toggle-auto-upd">${esc(autoOn ? t.updAutoOn : t.updAutoOff)}</button>` : ''}
+          ${canPullNow
+            ? `<button class="primary" id="run-upd-now"${checkingUpdate ? ' disabled' : ''}>${esc(checkingUpdate ? t.updChecking : t.updApplyNow)}</button>`
+            : `<button id="check-upd-now"${checkingUpdate ? ' disabled' : ''}>${esc(checkingUpdate ? t.updChecking : t.updCheckNow)}</button>`}
         </div>
       </div>`;
   }
@@ -1777,6 +1911,7 @@
         <div class="fp-head">
           <div class="fp-title">
             <span>🧬 ${esc(t.fpTitle)}${clickable ? ' <span class="dim">↗</span>' : ''}</span>
+            <span class="fp-tag fp-ok">${esc(t.zeroTokPill)}</span>
             ${mainBadge}
             ${extraBadges.join('')}
           </div>
@@ -1839,6 +1974,14 @@
         </div>`;
     }
 
+    const bFlags = c.billing_flags || [];
+    const billBadges = bFlags.map((fl) => {
+      if (fl === 'cache_bust') return `<span class="fp-tag fp-warn">${esc(t.fpBadgeCacheBust)}</span>`;
+      if (fl === 'empty_billed') return `<span class="fp-tag fp-bad">${esc(t.fpBadgeEmptyBill)}</span>`;
+      if (fl === 'rapid_retry') return `<span class="fp-tag fp-warn">${esc(t.fpBadgeRapidRetry)}</span>`;
+      return '';
+    }).join('');
+
     const memberBadge = (useSwarm && c.member_name) ? `<span class="qtag">${esc(c.member_name)}</span>` : '';
     return `
       <div class="list-item">
@@ -1847,6 +1990,7 @@
             <span class="list-name">${esc(c.display_name)}</span>
             ${memberBadge}
             ${badgeHtml}
+            ${billBadges}
           </div>
           <span class="list-cost num">${fmtUsd(c.cost_usd)}</span>
         </div>
@@ -1869,6 +2013,7 @@
     const useSwarm = Boolean(sw && sessionScope === 'swarm');
     const s = useSwarm ? sw.summary : sessionData.summary;
     const fpSum = (useSwarm ? (sw.fingerprint_summary || sessionData.fingerprint_summary) : sessionData.fingerprint_summary) || {};
+    const bill = (useSwarm ? (sw.billing_diagnostics || sessionData.billing_diagnostics) : sessionData.billing_diagnostics) || {};
     const allRecent = useSwarm ? (sw.recent_calls || sessionData.recent_calls || []) : (sessionData.recent_calls || []);
     const timeStr = new Date(sessionData.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -1893,24 +2038,63 @@
       ? (thinkIsLow ? t.fpKpiThinkLow : t.fpKpiThinkGood)
       : t.fpKpiThinkNeutral(fmtTok(s.thinking_tokens || 0), fmtTok(s.output_tokens || 0));
 
-    const anomalyCalls = allRecent.filter((c) => c.fingerprint?.is_diluted);
+    const anomalyCalls = allRecent.filter((c) => c.fingerprint?.is_diluted || (c.billing_flags && c.billing_flags.length > 0));
     const hydrogenCalls = allRecent.filter((c) => c.fingerprint?.is_hydrogen || c.fingerprint?.is_hydrogen_sub);
     const filteredCalls = fpFilter === 'anomaly'
       ? anomalyCalls
       : (fpFilter === 'hydrogen' ? hydrogenCalls : allRecent);
 
     const diagRows = [
-      { label: t.fpDiagRow1, bad: downCnt > 0, text: downCnt > 0 ? t.fpDiagHits(downCnt) : t.fpDiagPass, cls: downCnt > 0 ? 'fp-bad' : 'fp-ok' },
-      { label: t.fpDiagRow2, bad: throtCnt > 0, text: throtCnt > 0 ? t.fpDiagHits(throtCnt) : t.fpDiagPass, cls: throtCnt > 0 ? 'fp-warn' : 'fp-ok' },
-      { label: t.fpDiagRow3, bad: spdCnt > 0, text: spdCnt > 0 ? t.fpDiagHits(spdCnt) : t.fpDiagPass, cls: spdCnt > 0 ? 'fp-warn' : 'fp-ok' },
-      { label: t.fpDiagRow4, bad: sigBadCnt > 0, text: sigBadCnt > 0 ? t.fpDiagHits(sigBadCnt) : t.fpDiagSigOk(sigOkCnt), cls: sigBadCnt > 0 ? 'fp-bad' : (sigOkCnt > 0 ? 'fp-ok' : '') },
-      { label: t.fpDiagRow5, bad: false, text: trialCnt > 0 ? `🧪 ${trialCnt}` : '0', cls: trialCnt > 0 ? 'fp-trial' : '' },
+      { label: t.fpDiagRow1, text: downCnt > 0 ? t.fpDiagHits(downCnt) : t.fpDiagPass, cls: downCnt > 0 ? 'fp-bad' : 'fp-ok' },
+      { label: t.fpDiagRow2, text: throtCnt > 0 ? t.fpDiagHits(throtCnt) : t.fpDiagPass, cls: throtCnt > 0 ? 'fp-warn' : 'fp-ok' },
+      { label: t.fpDiagRow3, text: spdCnt > 0 ? t.fpDiagHits(spdCnt) : t.fpDiagPass, cls: spdCnt > 0 ? 'fp-warn' : 'fp-ok' },
+      { label: t.fpDiagRow4, text: sigBadCnt > 0 ? t.fpDiagHits(sigBadCnt) : t.fpDiagSigOk(sigOkCnt), cls: sigBadCnt > 0 ? 'fp-bad' : (sigOkCnt > 0 ? 'fp-ok' : '') },
+      { label: t.fpDiagRow5, text: trialCnt > 0 ? `🧪 ${trialCnt}` : '0', cls: trialCnt > 0 ? 'fp-trial' : '' },
+    ];
+
+    const cbCnt = Number(bill.cache_bust_calls || 0);
+    const cbUsd = Number(bill.cache_bust_extra_usd || 0);
+    const empCnt = Number(bill.empty_billed_calls || 0);
+    const retCnt = Number(bill.rapid_retry_calls || 0);
+    const empUsd = Number(bill.empty_billed_usd || 0);
+
+    const pickPoolBurn = (w5, w1) => {
+      const cands = [w5, w1].filter((w) => w && w.burn_multiplier != null && w.burn_status && w.burn_status !== 'calibrating');
+      if (!cands.length) return { text: t.fpQCalibrating, cls: '' };
+      cands.sort((a, b) => (b.burn_multiplier || 0) - (a.burn_multiplier || 0));
+      const best = cands[0];
+      const mStr = Number(best.burn_multiplier).toFixed(2);
+      if (best.burn_status === 'spike') return { text: t.fpQMultSpike(mStr, Boolean(best.suspect_uncached_billing)), cls: 'fp-bad' };
+      if (best.burn_status === 'elevated') return { text: t.fpQMultElevated(mStr), cls: 'fp-warn' };
+      return { text: t.fpQMultOk(mStr), cls: 'fp-ok' };
+    };
+
+    const qWins = quotaData?.windows || {};
+    const gemBurn = pickPoolBurn(qWins['gemini-5h'] || qWins['5h'], qWins['gemini-1w'] || qWins['1w']);
+    const claudeBurn = pickPoolBurn(qWins['claude-5h'], qWins['claude-1w']);
+    const quotaDiagRows = [
+      {
+        label: t.fpQRowCache,
+        text: cbCnt > 0 ? t.fpQCacheBustWarn(cbCnt, fmtUsd(cbUsd)) : t.fpQCacheHitOk((s.cache_hit_rate || 0).toFixed(0)),
+        cls: cbCnt > 0 ? 'fp-warn' : 'fp-ok',
+      },
+      {
+        label: t.fpQRowEmpty,
+        text: (empCnt > 0 || retCnt > 0) ? t.fpQEmptyWarn(empCnt, retCnt, fmtUsd(empUsd)) : t.fpDiagPass,
+        cls: (empCnt > 0 || retCnt > 0) ? 'fp-bad' : 'fp-ok',
+      },
+      { label: t.fpQRowGemini, text: gemBurn.text, cls: gemBurn.cls },
+      { label: t.fpQRowClaude, text: claudeBurn.text, cls: claudeBurn.cls },
     ];
 
     return `
-      <div class="top" style="margin-bottom:${sw ? '6' : '10'}px">
+      <div class="top" style="margin-bottom:6px">
         <div class="model"><span class="live on"></span>${esc(t.fpPageHeader)}</div>
         <button id="refresh-fp" title="${esc(t.fpRefreshTip)}">↻</button>
+      </div>
+      <div class="zero-tok-banner">
+        <div><strong>${esc(t.zeroTokTitle)}</strong></div>
+        <div class="dim">${esc(t.zeroTokSub)}</div>
       </div>
       ${sw ? `
         <div class="pills" style="margin-bottom:10px">
@@ -1943,6 +2127,15 @@
       <section style="margin-top:4px">
         <h2>${esc(t.fpDiagSection)}</h2>
         ${diagRows.map((r) => `
+          <div class="list-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0">
+            <span style="font-size:12px">${esc(r.label)}</span>
+            <span class="fp-tag ${r.cls} num">${esc(r.text)}</span>
+          </div>`).join('')}
+      </section>
+
+      <section>
+        <h2>${esc(t.fpQuotaSection)}</h2>
+        ${quotaDiagRows.map((r) => `
           <div class="list-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0">
             <span style="font-size:12px">${esc(r.label)}</span>
             <span class="fp-tag ${r.cls} num">${esc(r.text)}</span>
@@ -2503,12 +2696,13 @@
 
   function renderAll(force = false) {
     const key = JSON.stringify({
-      lang, activeTab, fpFilter, accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
+      lang, activeTab, fpFilter, showUpdateBar, checkingUpdate, updateState,
+      accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
       selectedAccount, claimingUnassigned, accountsSummary,
       historyRange, historySearch, historySourceFilter, convSort, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
       report: activeTab === 'context' ? report : null,
       sessionData: (activeTab === 'context' || activeTab === 'session' || activeTab === 'fingerprint') ? sessionData : null,
-      quotaData: (activeTab === 'context' || activeTab === 'quota') ? quotaData : null,
+      quotaData: (activeTab === 'context' || activeTab === 'quota' || activeTab === 'fingerprint') ? quotaData : null,
       historyData: (activeTab === 'history' || activeTab === 'conversations') ? historyData : null,
       pricingLen: activeTab === 'pricing' ? pricingDraft.length : 0,
     });
@@ -2524,7 +2718,7 @@
     else if (activeTab === 'conversations') body = renderConversationsView();
     else body = renderPricingView();
 
-    main.innerHTML = navBar() + accountBar() + body;
+    main.innerHTML = navBar() + updateBar() + accountBar() + body;
     wireEvents();
   }
 
@@ -2541,10 +2735,53 @@
         renderAll(true);
         if (activeTab === 'history' || activeTab === 'conversations') fetchHistory();
         if (activeTab === 'pricing') fetchPricing();
-        if (activeTab === 'session' || activeTab === 'fingerprint') fetchSession();
+        if (activeTab === 'session') fetchSession();
+        if (activeTab === 'fingerprint') { fetchSession(); fetchQuota(false); }
         if (activeTab === 'quota') fetchQuota(false);
       });
     });
+
+    const updBtn = document.getElementById('toggle-upd');
+    if (updBtn) {
+      updBtn.addEventListener('click', () => {
+        showUpdateBar = !showUpdateBar;
+        renderAll(true);
+      });
+    }
+
+    const autoUpdBtn = document.getElementById('toggle-auto-upd');
+    if (autoUpdBtn) {
+      autoUpdBtn.addEventListener('click', async () => {
+        const nextAuto = !(updateState?.auto_update !== false);
+        try {
+          const res = await doFetch(`/api/update/toggle?enabled=${nextAuto ? '1' : '0'}`);
+          const data = await res.json();
+          if (!data.error) handleUpdatePayload(data);
+        } catch { /* ignore */ }
+      });
+    }
+
+    const checkUpdBtn = document.getElementById('check-upd-now');
+    if (checkUpdBtn) {
+      checkUpdBtn.addEventListener('click', async () => {
+        checkingUpdate = true;
+        renderAll(true);
+        await fetchUpdateStatus(true, false);
+        checkingUpdate = false;
+        renderAll(true);
+      });
+    }
+
+    const runUpdBtn = document.getElementById('run-upd-now');
+    if (runUpdBtn) {
+      runUpdBtn.addEventListener('click', async () => {
+        checkingUpdate = true;
+        renderAll(true);
+        await fetchUpdateStatus(true, true);
+        checkingUpdate = false;
+        renderAll(true);
+      });
+    }
 
     const langBtn = document.getElementById('toggle-lang');
     if (langBtn) {
@@ -2726,7 +2963,7 @@
     }
 
     const refreshFpBtn = document.getElementById('refresh-fp');
-    if (refreshFpBtn) refreshFpBtn.addEventListener('click', () => fetchSession());
+    if (refreshFpBtn) refreshFpBtn.addEventListener('click', () => { fetchSession(); fetchQuota(true); });
 
     main.querySelectorAll('[data-fp-filter]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -3077,9 +3314,9 @@
   }
 
   function refreshForAccountChange() {
-    if (activeTab === 'context') {
+    if (activeTab === 'context' || activeTab === 'fingerprint') {
       Promise.all([fetchSession(), fetchQuota(false)]).then(() => renderAll(true));
-    } else if (activeTab === 'session' || activeTab === 'fingerprint') {
+    } else if (activeTab === 'session') {
       fetchSession();
     } else if (activeTab === 'quota') {
       fetchQuota(false);
@@ -3138,10 +3375,42 @@
     } catch { /* ignore */ }
   }
 
+  function handleUpdatePayload(data) {
+    if (!data || data.error) return;
+    if (!loadedUiVersion && data.disk_version) {
+      loadedUiVersion = data.disk_version;
+    } else if (
+      loadedUiVersion
+      && data.disk_version
+      && data.disk_version !== loadedUiVersion
+      && !editingQuotaId
+      && activeTab !== 'pricing'
+    ) {
+      location.reload();
+      return;
+    }
+    updateState = data;
+    renderAll();
+  }
+
+  async function fetchUpdateStatus(force = false, applyNow = false) {
+    try {
+      const url = applyNow ? '/api/update/run' : `/api/update/status${force ? '?force=1' : ''}`;
+      const res = await doFetch(url);
+      const data = await res.json();
+      handleUpdatePayload(data);
+    } catch { /* ignore */ }
+  }
+
   let quotaPollCounter = 0;
+  let updatePollCounter = 0;
 
   async function poll() {
     if (document.hidden) return;
+    updatePollCounter += 1;
+    if (!updateState || updatePollCounter % 60 === 0) {
+      fetchUpdateStatus(false, false);
+    }
     if (activeTab === 'pricing') return;
     try {
       if (activeTab === 'context') {
@@ -3150,7 +3419,12 @@
         quotaPollCounter += 1;
         await Promise.all(tasks);
         renderAll();
-      } else if (activeTab === 'session' || activeTab === 'fingerprint') {
+      } else if (activeTab === 'fingerprint') {
+        const tasks = [fetchSession()];
+        if (!quotaData || quotaPollCounter % 5 === 0) tasks.push(fetchQuota(false));
+        quotaPollCounter += 1;
+        await Promise.all(tasks);
+      } else if (activeTab === 'session') {
         await fetchSession();
       } else if (activeTab === 'quota' && !editingQuotaId) {
         await fetchQuota(false);

@@ -14,7 +14,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
+const SELF_FILE = fileURLToPath(import.meta.url);
+const HERE = dirname(SELF_FILE);
+const PLUGIN_ROOT = join(HERE, '..', '..');
+const PLUGIN_JSON_PATH = join(PLUGIN_ROOT, 'plugin.json');
+const BOOT_MAIN_SRC = (() => { try { return readFileSync(SELF_FILE, 'utf8'); } catch { return ''; } })();
 const SCRIPT = join(HERE, 'context_report.py');
 const USAGE_SCRIPT = join(HERE, 'usage_stats.py');
 const GEMINI_DIR = process.env.ANTIGRAVITY_GEMINI_DIR || join(homedir(), '.gemini');
@@ -28,10 +32,13 @@ const QUOTA_CONFIG_PATH = join(DATA_DIR, 'quota-config.json');
 const LEDGER_PATH = join(DATA_DIR, 'account-ledger.json');
 const SNAPSHOTS_PATH = join(DATA_DIR, 'account-snapshots.json');
 const RELAY_CONFIG_PATH = join(DATA_DIR, 'relay-config.json');
+const UPDATE_CONFIG_PATH = join(DATA_DIR, 'update-config.json');
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 const QUOTA_TTL_MS = 30 * 1000;
 const LEDGER_SYNC_TTL_MS = 8 * 1000;
 const LEDGER_BG_INTERVAL_MS = 15 * 1000;
+const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+const RAW_REMOTE_PLUGIN_JSON = 'https://raw.githubusercontent.com/qzkinhit/antigravity-desktop-context/main/plugin.json';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -960,30 +967,34 @@ function readQuotaConfig(scopeKey = 'combined') {
 function readLearnedCaps(scopeKey = 'combined') {
   const store = readQuotaConfigStore();
   const lc = store.learned_caps || {};
-  return { ...(lc.__default || {}), ...(lc[scopeKey] || {}) };
+  if (scopeKey === 'combined') return lc.combined || {};
+  return { ...(lc[scopeKey] || {}) };
 }
 
 function saveLearnedCaps(scopeKey, wins) {
-  if (!scopeKey || !wins) return;
+  if (!scopeKey || !wins || scopeKey === 'combined' || scopeKey === '__unassigned__' || scopeKey.startsWith('family:')) return;
   try {
     const store = readQuotaConfigStore();
     if (!store.learned_caps || typeof store.learned_caps !== 'object') store.learned_caps = {};
     const cur = { ...(store.learned_caps[scopeKey] || {}) };
-    const def = { ...(store.learned_caps.__default || {}) };
     let dirty = false;
     for (const wid of VALID_QUOTA_IDS) {
       const w = wins[wid];
       if (w && w.est_total_usd > 0 && w.spent_usd > 0 && (w.used_pct || 0) >= 8 && w.est_method !== 'learned_cap' && w.est_method !== 'manual_cap') {
-        if (Math.abs((cur[wid] || 0) - w.est_total_usd) >= 0.05) {
-          cur[wid] = w.est_total_usd;
-          def[wid] = w.est_total_usd;
+        const prevCap = Number(cur[wid]) || 0;
+        // Guard against overwriting a healthy baseline during a sudden >1.6x server quota-drain bug
+        if (prevCap > 0 && w.est_total_usd < prevCap * 0.62) continue;
+        const nextCap = prevCap > 0
+          ? Math.round((prevCap * 0.65 + w.est_total_usd * 0.35) * 10000) / 10000
+          : w.est_total_usd;
+        if (Math.abs(prevCap - nextCap) >= 0.05) {
+          cur[wid] = nextCap;
           dirty = true;
         }
       }
     }
     if (dirty) {
       store.learned_caps[scopeKey] = cur;
-      store.learned_caps.__default = def;
       mkdirSync(DATA_DIR, { recursive: true });
       writeFileSync(QUOTA_CONFIG_PATH, JSON.stringify(store, null, 2));
     }
@@ -1410,7 +1421,227 @@ app.api('/api/quota/party', async (data) => {
   }
 }, 'GET');
 
+// --- plugin GitHub auto-updater ----------------------------------------------
+
+let updateLock = Promise.resolve();
+let lastUpdateCheckAt = 0;
+let cachedUpdateState = null;
+
+function readDiskVersion() {
+  try {
+    const raw = JSON.parse(readFileSync(PLUGIN_JSON_PATH, 'utf8'));
+    return String(raw?.version || '0.0.0');
+  } catch {
+    return '0.0.0';
+  }
+}
+
+function readUpdateConfig() {
+  if (!existsSync(UPDATE_CONFIG_PATH)) return { auto_update: true, last_updated_version: '', last_updated_at: 0 };
+  try {
+    const raw = JSON.parse(readFileSync(UPDATE_CONFIG_PATH, 'utf8'));
+    return {
+      auto_update: raw?.auto_update !== false,
+      last_updated_version: String(raw?.last_updated_version || ''),
+      last_updated_at: Number(raw?.last_updated_at || 0),
+    };
+  } catch {
+    return { auto_update: true, last_updated_version: '', last_updated_at: 0 };
+  }
+}
+
+function writeUpdateConfig(patch) {
+  const next = { ...readUpdateConfig(), ...patch };
+  try {
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(UPDATE_CONFIG_PATH, JSON.stringify(next, null, 2));
+  } catch { /* ignore */ }
+  return next;
+}
+
+function runGit(args, timeout = 12000) {
+  return new Promise((resolve, reject) => {
+    execFile('git', ['-C', PLUGIN_ROOT, ...args], {
+      timeout,
+      maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+      windowsHide: true,
+    }, (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message).trim())) : resolve(stdout)));
+  });
+}
+
+function fetchHttpsJson(url, timeout = 6000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { timeout }, (res) => {
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        reject(new Error(`HTTP ${res.statusCode}`));
+        return;
+      }
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(text)); } catch (e) { reject(e); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+  });
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || '').split('.').map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
+function didMainMjsChangeOnDisk() {
+  if (!BOOT_MAIN_SRC) return false;
+  try {
+    return readFileSync(SELF_FILE, 'utf8') !== BOOT_MAIN_SRC;
+  } catch {
+    return false;
+  }
+}
+
+function checkAndMaybeUpdate({ forceCheck = false, applyNow = false } = {}) {
+  const job = async () => {
+    const cfg = readUpdateConfig();
+    const isGitRepo = existsSync(join(PLUGIN_ROOT, '.git'));
+    const diskVerBefore = readDiskVersion();
+
+    if (!forceCheck && !applyNow && cachedUpdateState && (Date.now() - lastUpdateCheckAt < UPDATE_CHECK_INTERVAL_MS)) {
+      return {
+        ...cachedUpdateState,
+        disk_version: diskVerBefore,
+        auto_update: cfg.auto_update,
+        needs_restart: didMainMjsChangeOnDisk(),
+      };
+    }
+
+    lastUpdateCheckAt = Date.now();
+    if (!isGitRepo) {
+      let remoteVer = diskVerBefore;
+      let checkErr = '';
+      try {
+        const remotePkg = await fetchHttpsJson(RAW_REMOTE_PLUGIN_JSON);
+        if (remotePkg?.version) remoteVer = String(remotePkg.version);
+      } catch (e) {
+        checkErr = e.message || 'offline';
+      }
+      cachedUpdateState = {
+        is_git_repo: false,
+        auto_update: cfg.auto_update,
+        disk_version: diskVerBefore,
+        remote_version: remoteVer,
+        behind_commits: 0,
+        update_available: compareSemver(remoteVer, diskVerBefore) > 0,
+        dirty_worktree: false,
+        just_updated: false,
+        latest_note: '',
+        last_updated_version: cfg.last_updated_version,
+        last_updated_at: cfg.last_updated_at,
+        needs_restart: didMainMjsChangeOnDisk(),
+        checked_at: new Date().toISOString(),
+        check_error: checkErr,
+      };
+      return cachedUpdateState;
+    }
+
+    let checkErr = '';
+    let behind = 0;
+    let remoteVer = diskVerBefore;
+    let latestNote = '';
+    let dirty = false;
+    let justUpdated = false;
+
+    try {
+      const statusOut = await runGit(['status', '--porcelain', '--untracked-files=no'], 5000);
+      dirty = statusOut.trim().length > 0;
+      await runGit(['fetch', '--quiet', 'origin', 'main'], 12000);
+      behind = parseInt((await runGit(['rev-list', '--count', 'HEAD..origin/main'], 5000)).trim(), 10) || 0;
+      try {
+        const rJson = JSON.parse(await runGit(['show', 'origin/main:plugin.json'], 5000));
+        if (rJson?.version) remoteVer = String(rJson.version);
+      } catch { /* ignore */ }
+      try {
+        latestNote = (await runGit(['log', '-1', '--format=%s', 'origin/main'], 5000)).trim();
+      } catch { /* ignore */ }
+
+      if (behind > 0 && (applyNow || cfg.auto_update) && !dirty) {
+        await runGit(['pull', '--ff-only', 'origin', 'main'], 15000);
+        reportCache.clear();
+        sessionUsageCache.clear();
+        behind = 0;
+        justUpdated = true;
+        const newVer = readDiskVersion();
+        writeUpdateConfig({ last_updated_version: newVer, last_updated_at: Math.floor(Date.now() / 1000) });
+      }
+    } catch (e) {
+      checkErr = e.message || 'git check failed';
+    }
+
+    const updatedCfg = readUpdateConfig();
+    const diskVerAfter = readDiskVersion();
+    cachedUpdateState = {
+      is_git_repo: true,
+      auto_update: updatedCfg.auto_update,
+      disk_version: diskVerAfter,
+      remote_version: remoteVer,
+      behind_commits: behind,
+      update_available: behind > 0,
+      dirty_worktree: dirty,
+      just_updated: justUpdated,
+      latest_note: latestNote,
+      last_updated_version: updatedCfg.last_updated_version,
+      last_updated_at: updatedCfg.last_updated_at,
+      needs_restart: didMainMjsChangeOnDisk(),
+      checked_at: new Date().toISOString(),
+      check_error: checkErr,
+    };
+    return cachedUpdateState;
+  };
+
+  const next = updateLock.then(job, job);
+  updateLock = next.then(() => {}, () => {});
+  return next;
+}
+
+app.api('/api/update/status', async (data) => {
+  try {
+    return await checkAndMaybeUpdate({ forceCheck: data.force === '1' || data.force === 'true', applyNow: false });
+  } catch (err) {
+    return { error: 'failed', message: err.message, disk_version: readDiskVersion() };
+  }
+}, 'GET');
+
+app.api('/api/update/run', async () => {
+  try {
+    return await checkAndMaybeUpdate({ forceCheck: true, applyNow: true });
+  } catch (err) {
+    return { error: 'failed', message: err.message, disk_version: readDiskVersion() };
+  }
+}, 'GET');
+
+app.api('/api/update/toggle', async (data) => {
+  try {
+    const enabled = data.enabled === '1' || data.enabled === 'true';
+    writeUpdateConfig({ auto_update: enabled });
+    if (enabled) {
+      return await checkAndMaybeUpdate({ forceCheck: true, applyNow: true });
+    }
+    return await checkAndMaybeUpdate({ forceCheck: false, applyNow: false });
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
 app.run();
 refreshCatalog();
 syncAccountLedger(false).catch(() => {});
 setInterval(() => { syncAccountLedger(false).catch(() => {}); }, LEDGER_BG_INTERVAL_MS);
+setTimeout(() => { checkAndMaybeUpdate({ forceCheck: true, applyNow: false }).catch(() => {}); }, 6000);
+setInterval(() => { checkAndMaybeUpdate({ forceCheck: true, applyNow: false }).catch(() => {}); }, UPDATE_CHECK_INTERVAL_MS);
