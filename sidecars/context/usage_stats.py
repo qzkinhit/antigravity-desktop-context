@@ -1292,6 +1292,75 @@ def _resolve_enum_slug(enum_or_ph: int | str, lookup: dict[str, tuple[str, str]]
     return ""
 
 
+def _detect_step_sig_kind(pb_bytes: bytes | None) -> str:
+    """Inspect STEP_PLANNER_RESPONSE (field 20) for Google Tink or Anthropic cryptographic thought_signature."""
+    if not pb_bytes:
+        return ""
+    pr = Msg(pb_bytes).msg(20)
+    if pr is None:
+        return ""
+    blobs: list[bytes] = []
+    if pr.has(14):
+        blobs.append(pr.bytes(14))
+    for tc in pr.msgs(7):
+        if tc.has(7):
+            blobs.append(tc.bytes(7))
+    for raw_b in blobs:
+        if len(raw_b) < 48:
+            continue
+        if raw_b.startswith(b"Et8C") or (
+            len(raw_b) >= 100
+            and all(43 <= b <= 122 for b in raw_b[:64])
+        ):
+            return "anthropic"
+        inner = raw_b
+        m1 = Msg(raw_b)
+        if m1.has(2):
+            m2 = m1.msg(2)
+            if m2 is not None and m2.has(1):
+                inner = m2.bytes(1)
+            else:
+                inner = m1.bytes(2)
+        if len(inner) >= 60 and inner[0] == 1:
+            return "tink"
+    return ""
+
+
+def _is_thinking_expected(req_slug: str, raw_disp: str, fam: str) -> bool:
+    """Return True if the model variant is expected to use chain-of-thought thinking tokens."""
+    s = f"{req_slug} {raw_disp}".strip().lower()
+    if "thinking" in s:
+        return True
+    if re.search(r"\b(?:low|minimal)\b|-low\b", s):
+        return False
+    if fam in ("carbon", "neon"):
+        return True
+    if fam in ("claude-opus", "claude-sonnet") and re.search(r"\b(?:high|xhigh|max|medium)\b|-(?:high|xhigh|medium)\b", s):
+        return True
+    return False
+
+
+def _recompute_fp_verdict(fp: dict) -> None:
+    reasons: list[str] = fp.get("reasons") or []
+    if any(r in ("hydrogen_sub", "tier_drop") for r in reasons):
+        status = "downgraded"
+    elif reasons:
+        status = "suspect"
+    elif fp.get("is_trial"):
+        status = "trial"
+    elif fp.get("resp_verified"):
+        status = "verified"
+    else:
+        status = "unverified"
+    fp["status"] = status
+    fp["is_diluted"] = status in ("downgraded", "suspect")
+    fp["is_nerfed"] = any(r in ("zero_think", "think_throttled", "hydrogen_speed", "sig_mismatch") for r in reasons)
+    fp["is_hydrogen_sub"] = (
+        "hydrogen_sub" in reasons
+        or (status == "downgraded" and fp.get("executed_family") in ("hydrogen", "flash"))
+    )
+
+
 def _build_call_fingerprint(
     req_ident: str,
     resp_model: str,
@@ -1304,6 +1373,8 @@ def _build_call_fingerprint(
     think_tok: int,
     lookup: dict[str, tuple[str, str]],
     is_worker_route: bool = False,
+    raw_display: str = "",
+    sig_kind: str = "",
 ) -> dict:
     req_slug = normalize_model_slug(req_ident, lookup) or req_ident
     req_fam, req_lbl, req_tier, req_is_orch = classify_model_tier(req_slug or req_ident)
@@ -1332,36 +1403,64 @@ def _build_call_fingerprint(
         req_fam, req_lbl, req_tier = exec_fam, exec_lbl, exec_tier
 
     tok_s = round(out_tok / dur_s, 1) if dur_s >= 0.1 and out_tok > 0 else 0.0
+    think_pct = round(think_tok / out_tok * 100.0, 1) if out_tok > 0 else 0.0
+    think_expected = _is_thinking_expected(req_slug, raw_display, req_fam)
 
+    sig_verified = bool(
+        (sig_kind == "tink" and not exec_fam.startswith("claude"))
+        or (sig_kind == "anthropic" and exec_fam.startswith("claude"))
+    )
+    sig_mismatch = bool(
+        (sig_kind == "tink" and exec_fam.startswith("claude"))
+        or (sig_kind == "anthropic" and exec_fam in ("carbon", "neon", "argon", "hydrogen", "flash"))
+    )
+
+    reasons: list[str] = []
     if req_tier > 0 and exec_tier > 0 and exec_tier < req_tier:
-        status = "downgraded"
-    elif (
-        req_tier >= 3
-        and not resp_verified
-        and out_tok >= 180
-        and think_tok == 0
-        and tok_s >= 110.0
-    ):
-        status = "suspect"
-    elif is_trial:
-        status = "trial"
-    elif resp_verified:
-        status = "verified"
+        reasons.append("hydrogen_sub" if exec_fam in ("hydrogen", "flash") else "tier_drop")
     else:
-        status = "unverified"
+        if sig_mismatch:
+            reasons.append("sig_mismatch")
 
-    is_diluted = status in ("downgraded", "suspect")
-    is_hydrogen = exec_fam == "hydrogen"
-    is_hydrogen_sub = is_diluted and exec_fam in ("hydrogen", "flash")
+        # Same-ID physical speed anomaly (Hydrogen/Flash bandwidth under a Tier 3/4 label)
+        if req_tier >= 3:
+            if not resp_verified and out_tok >= 180 and think_tok == 0 and tok_s >= 105.0:
+                reasons.append("hydrogen_speed")
+            elif resp_verified and dur_s >= 1.5:
+                if req_tier >= 4 and (
+                    (out_tok >= 250 and tok_s >= 155.0)
+                    or (250 <= out_tok <= 2500 and tok_s >= 120.0 and think_pct < 8.0)
+                ):
+                    reasons.append("hydrogen_speed")
+                elif req_tier == 3 and (
+                    (out_tok >= 250 and tok_s >= 165.0)
+                    or (250 <= out_tok <= 2500 and tok_s >= 135.0 and think_pct < 5.0)
+                ):
+                    reasons.append("hydrogen_speed")
 
-    return {
-        "status": status,
-        "is_diluted": is_diluted,
-        "is_hydrogen": is_hydrogen,
-        "is_hydrogen_sub": is_hydrogen_sub,
+        # Same-ID thinking bypass / throttling on thinking-enabled Pro/Opus/Neon/Carbon models
+        if req_tier >= 3 and think_expected and resp_verified:
+            if out_tok >= 220 and think_tok == 0:
+                reasons.append("zero_think")
+            elif out_tok >= 500 and 0 < think_tok <= 10 and think_pct < 1.0 and tok_s >= 95.0:
+                reasons.append("think_throttled")
+
+    fp = {
+        "status": "unverified",
+        "reasons": reasons,
+        "is_diluted": False,
+        "is_nerfed": False,
+        "is_hydrogen": exec_fam == "hydrogen",
+        "is_hydrogen_sub": False,
         "is_worker_route": bool(is_worker_route or req_is_orch),
         "is_trial": is_trial,
         "resp_verified": resp_verified,
+        "sig_kind": sig_kind,
+        "sig_verified": sig_verified,
+        "think_expected": think_expected,
+        "think_pct": think_pct,
+        "out_tokens": int(out_tok),
+        "think_tokens": int(think_tok),
         "requested_slug": req_slug,
         "requested_family": req_fam,
         "requested_label": req_lbl,
@@ -1378,6 +1477,74 @@ def _build_call_fingerprint(
         "ttft_s": round(ttft_s, 2),
         "tok_per_sec": tok_s,
     }
+    _recompute_fp_verdict(fp)
+    return fp
+
+
+def _apply_session_degradation_context(ordered_fps: list[dict]) -> None:
+    """Detect session-relative thinking collapse and unverified gateway zero-thinking drops."""
+    if not ordered_fps:
+        return
+
+    # 1. Track which enum IDs in this DB are proven to report `thinking_tokens > 0`.
+    enums_with_thinking: set[int] = {
+        int(fp["enum_id"])
+        for fp in ordered_fps
+        if int(fp.get("think_tokens") or 0) > 0 and int(fp.get("enum_id") or 0) > 0
+    }
+
+    # If a gateway enum in this session normally reports thinking_tokens > 0,
+    # a substantial turn (`out_tokens >= 220`) dropping to `0` thinking is a true zero-think bypass.
+    for fp in ordered_fps:
+        if (
+            fp.get("status") != "downgraded"
+            and not fp.get("resp_verified")
+            and fp.get("requested_tier", 0) >= 3
+            and fp.get("think_expected")
+            and int(fp.get("enum_id") or 0) in enums_with_thinking
+            and int(fp.get("out_tokens") or 0) >= 220
+            and int(fp.get("think_tokens") or 0) == 0
+            and "zero_think" not in fp["reasons"]
+        ):
+            fp["reasons"].append("zero_think")
+            _recompute_fp_verdict(fp)
+
+    # 2. Compute healthy baseline median thinking % across substantial Tier >= 3 turns.
+    healthy_pcts = sorted(
+        float(fp.get("think_pct") or 0.0)
+        for fp in ordered_fps
+        if fp.get("requested_tier", 0) >= 3
+        and fp.get("think_expected")
+        and int(fp.get("out_tokens") or 0) >= 300
+        and float(fp.get("think_pct") or 0.0) >= 5.0
+    )
+    baseline_med = healthy_pcts[len(healthy_pcts) // 2] if len(healthy_pcts) >= 3 else 0.0
+
+    # 3. Detect >= 3 consecutive substantial turns with severely throttled thinking.
+    streak: list[dict] = []
+    for fp in ordered_fps:
+        if fp.get("status") == "downgraded":
+            continue
+        out_t = int(fp.get("out_tokens") or 0)
+        if fp.get("requested_tier", 0) < 3 or not fp.get("think_expected") or out_t < 300:
+            continue
+        can_measure_think = bool(fp.get("resp_verified") or int(fp.get("enum_id") or 0) in enums_with_thinking)
+        if not can_measure_think:
+            continue
+        th_t = int(fp.get("think_tokens") or 0)
+        th_pct = float(fp.get("think_pct") or 0.0)
+        is_shallow = (th_pct < 3.0 and th_t < 25) or (
+            baseline_med >= 24.0 and th_pct < (baseline_med / 7.0) and th_t < 30
+        )
+        if is_shallow:
+            streak.append(fp)
+            if len(streak) >= 3:
+                for s_fp in streak:
+                    if "zero_think" not in s_fp["reasons"] and "think_throttled" not in s_fp["reasons"]:
+                        s_fp["reasons"].append("think_throttled")
+                        _recompute_fp_verdict(s_fp)
+        else:
+            streak = []
 
 
 def extract_db_fingerprints(
@@ -1394,11 +1561,14 @@ def extract_db_fingerprints(
         return out
 
     try:
-        step_timing: dict[int, tuple[float, int]] = {}
-        step_fallback: list[tuple[int, int, float, Msg]] = []
+        step_timing: dict[int, tuple[float, int, str]] = {}
+        step_fallback: list[tuple[int, int, float, str, Msg]] = []
         for sidx, stype, sm, sp in conn.execute("SELECT idx, step_type, metadata, step_payload FROM steps ORDER BY idx ASC"):
             md = Msg(sm) if sm else (Msg(sp).msg(5) if sp else None)
+            sig_kind = _detect_step_sig_kind(sp) if stype == 15 and sp else ""
             if md is None:
+                if sig_kind:
+                    step_timing[int(sidx)] = (0.0, 0, sig_kind)
                 continue
             s_enum = md.int(11)
             dur = 0.0
@@ -1412,8 +1582,8 @@ def extract_db_fingerprints(
                 if md.has(9):
                     u9 = md.msg(9)
                     if u9 is not None:
-                        step_fallback.append((int(sidx), int(s_enum), dur, u9))
-            step_timing[int(sidx)] = (dur, int(s_enum))
+                        step_fallback.append((int(sidx), int(s_enum), dur, sig_kind, u9))
+            step_timing[int(sidx)] = (dur, int(s_enum), sig_kind)
 
         gm_rows = conn.execute("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").fetchall()
 
@@ -1437,6 +1607,7 @@ def extract_db_fingerprints(
         sticky_req_slug = ""
         max_covered_step = -1
         all_have_spans = True
+        ordered_keys: list[int] = []
 
         for gen_idx, data in gm_rows:
             if not data:
@@ -1526,10 +1697,18 @@ def extract_db_fingerprints(
             else:
                 all_have_spans = False
 
-            if dur_s <= 0.0 and step_idxs:
-                dur_s = sum(step_timing.get(si, (0.0, 0))[0] for si in step_idxs)
+            sig_kind = ""
+            for si in step_idxs:
+                sk = step_timing.get(si, (0.0, 0, ""))[2]
+                if sk:
+                    sig_kind = sk
+                    break
 
-            out[int(gen_idx)] = _build_call_fingerprint(
+            if dur_s <= 0.0 and step_idxs:
+                dur_s = sum(step_timing.get(si, (0.0, 0, ""))[0] for si in step_idxs)
+
+            key_idx = int(gen_idx)
+            out[key_idx] = _build_call_fingerprint(
                 req_ident=req_ident,
                 resp_model=c19,
                 exec_enum=exec_enum,
@@ -1541,11 +1720,14 @@ def extract_db_fingerprints(
                 think_tok=think_tok,
                 lookup=lookup,
                 is_worker_route=bool(sticky_orch_slug or is_worker_turn),
+                raw_display=c21,
+                sig_kind=sig_kind,
             )
+            ordered_keys.append(key_idx)
 
         if step_fallback and (not out or (all_have_spans and max_covered_step >= 0)):
             cutoff = -1 if not out else max_covered_step
-            for sidx, s_enum, s_dur, u9 in step_fallback:
+            for sidx, s_enum, s_dur, s_sig, u9 in step_fallback:
                 if sidx <= cutoff:
                     continue
                 in_tok = u9.int(2)
@@ -1560,7 +1742,8 @@ def extract_db_fingerprints(
                 u7 = u9.str(7)
                 u6 = u9.int(6)
                 route_channel = "bot" if u7.startswith("bot-") else ("vertex" if u6 in (24, 26) else "gateway")
-                out[STEP_FALLBACK_IDX_OFFSET + sidx] = _build_call_fingerprint(
+                fb_idx = STEP_FALLBACK_IDX_OFFSET + sidx
+                out[fb_idx] = _build_call_fingerprint(
                     req_ident=req_ident,
                     resp_model="",
                     exec_enum=u_enum,
@@ -1572,7 +1755,12 @@ def extract_db_fingerprints(
                     think_tok=think_tok,
                     lookup=lookup,
                     is_worker_route=bool(sticky_orch_slug),
+                    raw_display="",
+                    sig_kind=s_sig,
                 )
+                ordered_keys.append(fb_idx)
+
+        _apply_session_degradation_context([out[k] for k in ordered_keys])
     except sqlite3.Error:
         pass
     finally:
@@ -1581,21 +1769,28 @@ def extract_db_fingerprints(
 
 
 def summarize_fingerprints(fps: list[dict]) -> dict:
-    """Aggregate per-call model fingerprints into session-level dilution & routing metrics."""
+    """Aggregate per-call model fingerprints into session-level dilution & cognitive degradation metrics."""
     total = len(fps)
     verified_cnt = 0
+    sig_verified_cnt = 0
     unverified_cnt = 0
     trial_cnt = 0
     downgraded_cnt = 0
     suspect_cnt = 0
+    throttled_cnt = 0
+    speed_anomaly_cnt = 0
+    sig_mismatch_cnt = 0
     hydrogen_cnt = 0
     hydrogen_sub_cnt = 0
+    total_out_tok = 0
+    total_think_tok = 0
     tps_vals: list[float] = []
     req_counts: dict[str, tuple[int, str, int]] = {}
     exec_groups: dict[str, dict] = {}
 
     for fp in fps:
         st = fp.get("status") or "unverified"
+        reasons = fp.get("reasons") or []
         if st == "verified":
             verified_cnt += 1
         elif st == "trial":
@@ -1607,10 +1802,22 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
         else:
             unverified_cnt += 1
 
+        if fp.get("sig_verified"):
+            sig_verified_cnt += 1
+        if "zero_think" in reasons or "think_throttled" in reasons:
+            throttled_cnt += 1
+        if "hydrogen_speed" in reasons:
+            speed_anomaly_cnt += 1
+        if "sig_mismatch" in reasons:
+            sig_mismatch_cnt += 1
+
         if fp.get("is_hydrogen"):
             hydrogen_cnt += 1
         if fp.get("is_hydrogen_sub"):
             hydrogen_sub_cnt += 1
+
+        total_out_tok += int(fp.get("out_tokens") or 0)
+        total_think_tok += int(fp.get("think_tokens") or 0)
 
         tps = float(fp.get("tok_per_sec") or 0.0)
         if tps > 0:
@@ -1638,6 +1845,7 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
                 "enum_id": enum_id,
                 "calls": 0,
                 "diluted_calls": 0,
+                "nerfed_calls": 0,
                 "is_trial": bool(fp.get("is_trial")),
                 "resp_verified": bool(fp.get("resp_verified")),
                 "_tps": [],
@@ -1646,6 +1854,8 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
         grp["calls"] += 1
         if fp.get("is_diluted"):
             grp["diluted_calls"] += 1
+        if fp.get("is_nerfed"):
+            grp["nerfed_calls"] += 1
         if tps > 0:
             grp["_tps"].append(tps)
 
@@ -1666,18 +1876,26 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
         by_executed.append(grp)
     by_executed.sort(key=lambda g: (-g["calls"], g["enum_id"]))
 
+    avg_think_pct = round(total_think_tok / total_out_tok * 100.0, 1) if total_out_tok > 0 else 0.0
+
     return {
         "total_calls": total,
         "verified_calls": verified_cnt,
+        "sig_verified_calls": sig_verified_cnt,
         "unverified_calls": unverified_cnt,
         "trial_calls": trial_cnt,
         "downgraded_calls": downgraded_cnt,
         "suspect_calls": suspect_cnt,
+        "throttled_calls": throttled_cnt,
+        "speed_anomaly_calls": speed_anomaly_cnt,
+        "sig_mismatch_calls": sig_mismatch_cnt,
         "diluted_calls": diluted_cnt,
         "dilution_rate_pct": round(diluted_cnt / total * 100.0, 1) if total > 0 else 0.0,
+        "nerf_rate_pct": round(suspect_cnt / total * 100.0, 1) if total > 0 else 0.0,
         "hydrogen_calls": hydrogen_cnt,
         "hydrogen_rate_pct": round(hydrogen_cnt / total * 100.0, 1) if total > 0 else 0.0,
         "hydrogen_sub_calls": hydrogen_sub_cnt,
+        "avg_think_pct": avg_think_pct,
         "avg_tok_per_sec": round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else 0.0,
         "primary_requested_family": primary_fam,
         "primary_requested_label": primary_lbl,
@@ -1912,13 +2130,12 @@ def aggregate_session(
                             and sw_fp.get("executed_family") in ("hydrogen", "flash")
                             and not sw_fp.get("is_diluted")
                         ):
-                            sw_fp["status"] = "downgraded"
-                            sw_fp["is_diluted"] = True
-                            sw_fp["is_hydrogen_sub"] = True
+                            sw_fp["reasons"] = list(sw_fp.get("reasons") or []) + ["hydrogen_sub"]
                             sw_fp["is_worker_route"] = True
                             sw_fp["requested_family"] = root_fam
                             sw_fp["requested_label"] = root_lbl
                             sw_fp["requested_tier"] = root_tier
+                            _recompute_fp_verdict(sw_fp)
                         swarm_fps.append(sw_fp)
 
                         total_in = in_tok + cr_tok + cw_tok
@@ -1955,7 +2172,7 @@ def aggregate_session(
                     "by_model": swarm_models_list,
                     "members": members_out,
                     "fingerprint_summary": summarize_fingerprints(swarm_fps),
-                    "recent_calls": swarm_recent[:25],
+                    "recent_calls": swarm_recent[:80],
                 }
 
     return {
@@ -1969,7 +2186,7 @@ def aggregate_session(
         "summary": self_summary,
         "by_model": models_list,
         "fingerprint_summary": self_fp_summary,
-        "recent_calls": list(reversed(recent_calls[-25:])),
+        "recent_calls": list(reversed(recent_calls[-80:])),
         "swarm": swarm_obj,
     }
 

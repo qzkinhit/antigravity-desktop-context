@@ -58,10 +58,11 @@ def make_db(path: Path, calls: list[dict], title: str = "Build feature") -> None
         end_md_parts = [f(1, f(1, ts_start))]
         if c.get("ts_completed"):
             end_md_parts.append(f(7, f(1, int(c["ts_completed"]))))
+        step_pb_end = f(20, f(14, c["sig_blob"])) if c.get("sig_blob") else b""
         conn.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, 15, 3, ?, ?)",
                      (step_idx, f(1, f(1, ts_start)), b""))
         conn.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, 15, 3, ?, ?)",
-                     (step_idx + 1, m(*end_md_parts) if c.get("ts_completed") else f(1, f(1, ts_end)), b""))
+                     (step_idx + 1, m(*end_md_parts) if c.get("ts_completed") else f(1, f(1, ts_end)), step_pb_end))
         usage_pb = m(
             f(1, c["enum_id"]) if c.get("enum_id") else b"",
             f(2, c.get("in", 0)),
@@ -483,6 +484,75 @@ class UsageStatsTest(unittest.TestCase):
         self.assertAlmostEqual(fp["dilution_rate_pct"], 50.0, places=1)
         self.assertEqual(res["recent_calls"][0]["fingerprint"]["status"], "suspect")
         self.assertEqual(res["recent_calls"][1]["fingerprint"]["status"], "trial")
+
+    def test_same_id_cognitive_degradation_and_signatures(self):
+        """Detect same-name silent nerfing (0-think bypass, 3-turn shallow streak, Hydrogen speed, spoofed sig)."""
+        now = 1_750_150_000
+        tink_sig = f(2, f(1, b"\x01\x58\xd5\x07\x7b" + (b"\xaa" * 80)))
+        claude_sig = b"Et8CCpIBCBQQAhgCKkBM" + (b"A" * 110)
+
+        db = self.app_dir / "50000000-0000-0000-0000-000000000004.db"
+        make_db(db, [
+            # 0: Healthy Carbon turn with genuine Tink thought_signature (40% thinking, 40 tok/s)
+            {"ts": now - 120, "m20_enum": "MODEL_PLACEHOLDER_M427", "resp_model": "gemini-4-carbon",
+             "display": "Gemini 4 Carbon (High)", "enum_id": 1427, "u6": 24, "ttft_s": 10, "stream_s": 10,
+             "in": 10_000, "out": 800, "think": 320, "sig_blob": tink_sig},
+            # 1: Same-ID silent 0-thinking bypass (still claims gemini-4-carbon, but 0 thinking on 500 output!)
+            {"ts": now - 90, "m20_enum": "MODEL_PLACEHOLDER_M427", "resp_model": "gemini-4-carbon",
+             "display": "Gemini 4 Carbon (High)", "enum_id": 1427, "u6": 24, "ttft_s": 5, "stream_s": 5,
+             "in": 10_000, "out": 500, "think": 0, "sig_blob": tink_sig},
+            # 2: Same-ID Hydrogen-speed weight swap (still claims gemini-4-carbon, 180 tok/s over 3s!)
+            {"ts": now - 60, "m20_enum": "MODEL_PLACEHOLDER_M427", "resp_model": "gemini-4-carbon",
+             "display": "Gemini 4 Carbon (High)", "enum_id": 1427, "u6": 24, "ttft_s": 1, "stream_s": 2,
+             "in": 10_000, "out": 540, "think": 60, "sig_blob": tink_sig},
+            # 3: Spoofed Claude Opus turn carrying a Gemini Tink signature -> sig_mismatch!
+            {"ts": now - 30, "planner": "claude-opus-4-6-thinking", "resp_model": "claude-opus-4-6-thinking",
+             "display": "Claude Opus 4.6 (Thinking)", "enum_id": 1026, "u6": 26, "ttft_s": 6, "stream_s": 6,
+             "in": 10_000, "out": 360, "think": 150, "sig_blob": tink_sig},
+            # 4: Genuine Claude Opus turn with Anthropic signature -> verified + sig_verified
+            {"ts": now - 10, "planner": "claude-opus-4-6-thinking", "resp_model": "claude-opus-4-6-thinking",
+             "display": "Claude Opus 4.6 (Thinking)", "enum_id": 1026, "u6": 26, "ttft_s": 8, "stream_s": 6,
+             "in": 10_000, "out": 350, "think": 140, "sig_blob": claude_sig},
+        ])
+        res = usage_stats.aggregate_session(db, self.rules, include_swarm=False)
+        fp = res["fingerprint_summary"]
+        self.assertEqual(fp["total_calls"], 5)
+        self.assertEqual(fp["verified_calls"], 2)
+        self.assertEqual(fp["sig_verified_calls"], 4)  # 3 Carbon w/ Tink + 1 Opus w/ Claude
+        self.assertEqual(fp["throttled_calls"], 1)
+        self.assertEqual(fp["speed_anomaly_calls"], 1)
+        self.assertEqual(fp["sig_mismatch_calls"], 1)
+        self.assertEqual(fp["suspect_calls"], 3)
+        self.assertAlmostEqual(fp["dilution_rate_pct"], 60.0, places=1)
+
+        by_idx = {c["idx"]: c["fingerprint"] for c in res["recent_calls"]}
+        self.assertEqual(by_idx[0]["status"], "verified")
+        self.assertTrue(by_idx[0]["sig_verified"])
+        self.assertIn("zero_think", by_idx[1]["reasons"])
+        self.assertIn("hydrogen_speed", by_idx[2]["reasons"])
+        self.assertIn("sig_mismatch", by_idx[3]["reasons"])
+        self.assertEqual(by_idx[4]["status"], "verified")
+        self.assertEqual(by_idx[4]["sig_kind"], "anthropic")
+
+        # Test 3-turn rolling shallow-thinking streak (<3% and <25 think tokens on >=300 out_tokens)
+        streak_db = self.app_dir / "50000000-0000-0000-0000-000000000005.db"
+        make_db(streak_db, [
+            {"ts": now - 80, "m20_enum": "MODEL_PLACEHOLDER_M532", "resp_model": "gemini-4-neon",
+             "display": "Gemini 4 Neon (High)", "enum_id": 1532, "u6": 24, "ttft_s": 6, "stream_s": 4,
+             "in": 8_000, "out": 500, "think": 250},
+            {"ts": now - 60, "m20_enum": "MODEL_PLACEHOLDER_M532", "resp_model": "gemini-4-neon",
+             "display": "Gemini 4 Neon (High)", "enum_id": 1532, "u6": 24, "ttft_s": 5, "stream_s": 5,
+             "in": 8_000, "out": 600, "think": 8},
+            {"ts": now - 40, "m20_enum": "MODEL_PLACEHOLDER_M532", "resp_model": "gemini-4-neon",
+             "display": "Gemini 4 Neon (High)", "enum_id": 1532, "u6": 24, "ttft_s": 5, "stream_s": 5,
+             "in": 8_000, "out": 600, "think": 10},
+            {"ts": now - 20, "m20_enum": "MODEL_PLACEHOLDER_M532", "resp_model": "gemini-4-neon",
+             "display": "Gemini 4 Neon (High)", "enum_id": 1532, "u6": 24, "ttft_s": 5, "stream_s": 5,
+             "in": 8_000, "out": 600, "think": 9},
+        ])
+        res_st = usage_stats.aggregate_session(streak_db, self.rules, include_swarm=False)
+        self.assertEqual(res_st["fingerprint_summary"]["throttled_calls"], 3)
+        self.assertEqual(res_st["fingerprint_summary"]["suspect_calls"], 3)
 
 
 if __name__ == "__main__":

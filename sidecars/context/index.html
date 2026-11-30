@@ -585,8 +585,9 @@
       title: '上下文与用量统计',
       tabContext: '上下文',
       tabSession: '当前会话',
-      tabQuota: '限额进度统计',
-      tabHistory: '历史会话统计',
+      tabFingerprint: '降智分析',
+      tabQuota: '限额进度',
+      tabHistory: '历史统计',
       tabConversations: '会话消耗',
       ratesBtn: '费率 $',
       ratesTitle: '配置每百万 Token 美元单价',
@@ -762,23 +763,59 @@
       recentCalls: '近期调用',
       latestN: (n) => `最近 ${n} 次`,
       callLine: (t, i, cr, o) => `${t} · 输入 ${i} + 缓存 ${cr} · 输出 ${o}`,
-      fpTitle: '模型指纹与掺水率',
-      fpPureTag: (pct) => `掺水率 ${pct}% · 纯血`,
-      fpEnumOkTag: (pct) => `掺水率 ${pct}% · 同档`,
-      fpDilutedTag: (pct) => `⚠ 掺水率 ${pct}%`,
+      fpTitle: '模型指纹与降智核验',
+      fpPureTag: (pct) => `异常率 ${pct}% · 纯血`,
+      fpEnumOkTag: (pct) => `异常率 ${pct}% · 同档`,
+      fpDilutedTag: (pct) => `⚠ 异常/掺水 ${pct}%`,
       fpHydrogenAlert: (h, tot) => `掺氢 ${h}/${tot} 次`,
+      fpNerfAlert: (n, tot) => `疑似降智 ${n}/${tot} 次`,
       fpHydrogenMix: (h, tot, pct) => `含氢 ${h}/${tot} (${pct}%)`,
       fpVerifiedMeta: (v, tot, tps) => `实测回传 ${v}/${tot} 次${tps > 0 ? ` · 均速 ${tps} tok/s` : ''}`,
       fpUnverifiedMeta: (tot, tps) => `枚举核验 ${tot} 次${tps > 0 ? ` · 均速 ${tps} tok/s` : ''}`,
-      fpTip: '对比请求模型（Planner / 枚举）与 Google 后端实际回传的 response_model、计费枚举 ID 及生成速度指纹，核验是否存在降级路由或掺杂 Hydrogen',
+      fpTip: '点击进入「降智分析」查看五维诊断（路由掺氢、思考链阉割、同ID氢速异常、原生加密签名核验、逐轮明细）',
       fpBadgePure: '✓ 纯血',
+      fpBadgePureSig: '✓ 纯血·签名',
       fpBadgeEnum: '✓ 同档',
       fpBadgeTrial: '🧪 Trial',
-      fpBadgeSuspect: '⚡ 疑似降档',
+      fpBadgeSuspect: '⚡ 疑似降智',
+      fpBadgeZeroThink: '⚡ 思考归零',
+      fpBadgeThrottled: '⚡ 思考缩水',
+      fpBadgeSpeed: '⚡ 氢速异常',
+      fpBadgeSigBad: '⚠ 签名异常',
       fpBadgeHydrogen: (req) => `⚠ 掺氢 (${req}→氢)`,
       fpBadgeDowngrade: (req, exec) => `⚠ 降级 (${req}→${exec})`,
       fpNoRespId: (lbl) => `未回传ID (${lbl})`,
-      fpThinkShort: (v) => `思考 ${v}`,
+      fpThinkShort: (v, p) => (p > 0 ? `思考 ${v} (${p}%)` : `思考 ${v}`),
+      fpSigTink: 'Tink签名✓',
+      fpSigClaude: 'Claude签名✓',
+      fpPageHeader: '当前会话 · 降智与指纹诊断',
+      fpRefreshTip: '刷新降智与指纹诊断',
+      fpKpiAnomaly: '异常 / 掺水率',
+      fpKpiHealthySub: '✓ 未见换模或软降智',
+      fpKpiAnomalySub: (d, s) => `换模 ${d} 次 · 疑似暗降 ${s} 次`,
+      fpKpiThinkRate: '会话思考率',
+      fpKpiThinkGood: '✓ 思考链深度正常',
+      fpKpiThinkLow: '⚡ 思考偏浅，留意软降智',
+      fpKpiThinkNeutral: (t, o) => `思考 ${t} / 输出 ${o}`,
+      fpKpiSpeed: '物理吐字均速',
+      fpKpiSpeedBand: (fam) => (fam === 'carbon' || fam === 'claude-opus' ? '满血常态 25~65 tok/s' : (fam === 'neon' || fam === 'claude-sonnet' ? '满血常态 35~85 tok/s' : '实时吞吐基线')),
+      fpKpiAuth: '真身与签名核验',
+      fpKpiSigSub: (n) => (n > 0 ? `🔐 原生加密签名 ${n} 次` : '网关枚举核验'),
+      fpDiagSection: '五维降智与换模诊断',
+      fpDiagPass: '✓ 正常',
+      fpDiagRow1: '路由换模 / 掺氢 (Orchestrator / 后端切氢)',
+      fpDiagRow2: '思考链阉割 / 软降智 (思考归零 / 连续缩水)',
+      fpDiagRow3: '同 ID 权重偷换 (超模物理氢速异常)',
+      fpDiagRow4: '跨厂商换壳检验 (Tink / Claude 私钥签名)',
+      fpDiagRow5: '试用版路由 (-trial 测试权重)',
+      fpDiagHits: (n) => `检出 ${n} 次`,
+      fpDiagSigOk: (n) => (n > 0 ? `✓ 已验 ${n} 次` : '无签名块'),
+      fpExecSection: '实际后端执行指纹分布',
+      fpCallAuditSection: '逐轮指纹与思考链核验',
+      fpFilterAll: (n) => `全部 (${n})`,
+      fpFilterAnomaly: (n) => `异常/降智 (${n})`,
+      fpFilterHydrogen: (n) => `含氢 (${n})`,
+      fpNoAnomalyCalls: '当前筛选下无异常或降智调用记录。',
       rangeToday: '今天',
       range7d: '近7天',
       range30d: '近30天',
@@ -840,10 +877,11 @@
     en: {
       title: 'Context & Usage',
       tabContext: 'Context',
-      tabSession: 'Current Session',
-      tabQuota: 'Quota Progress',
-      tabHistory: 'History Stats',
-      tabConversations: 'Session Spend',
+      tabSession: 'Session',
+      tabFingerprint: 'Nerf Check',
+      tabQuota: 'Quota',
+      tabHistory: 'History',
+      tabConversations: 'Spend',
       ratesBtn: 'Rates $',
       ratesTitle: 'Configure USD per 1M token pricing',
       langSwitch: '中',
@@ -1018,23 +1056,59 @@
       recentCalls: 'Recent Calls',
       latestN: (n) => `latest ${n}`,
       callLine: (t, i, cr, o) => `${t} · In ${i} + Cache ${cr} · Out ${o}`,
-      fpTitle: 'Model Fingerprint & Dilution',
-      fpPureTag: (pct) => `Dilution ${pct}% · Pure`,
-      fpEnumOkTag: (pct) => `Dilution ${pct}% · Matched`,
-      fpDilutedTag: (pct) => `⚠ Dilution ${pct}%`,
+      fpTitle: 'Fingerprint & Nerf Check',
+      fpPureTag: (pct) => `Anomaly ${pct}% · Pure`,
+      fpEnumOkTag: (pct) => `Anomaly ${pct}% · Matched`,
+      fpDilutedTag: (pct) => `⚠ Anomaly ${pct}%`,
       fpHydrogenAlert: (h, tot) => `Hydrogen sub ${h}/${tot}`,
+      fpNerfAlert: (n, tot) => `Suspect nerf ${n}/${tot}`,
       fpHydrogenMix: (h, tot, pct) => `Hydrogen ${h}/${tot} (${pct}%)`,
       fpVerifiedMeta: (v, tot, tps) => `Verified ${v}/${tot}${tps > 0 ? ` · avg ${tps} tok/s` : ''}`,
       fpUnverifiedMeta: (tot, tps) => `Enum-checked ${tot}${tps > 0 ? ` · avg ${tps} tok/s` : ''}`,
-      fpTip: 'Compares requested model against upstream response_model, internal billing enum ID, and tok/s speed to detect silent downgrades or Hydrogen routing',
+      fpTip: 'Click to open full 5-dimension Nerf & Fingerprint Diagnostics (Hydrogen routing, thinking throttling, speed anomalies, cryptographic signatures)',
       fpBadgePure: '✓ Pure',
+      fpBadgePureSig: '✓ Pure·Sig',
       fpBadgeEnum: '✓ Matched',
       fpBadgeTrial: '🧪 Trial',
-      fpBadgeSuspect: '⚡ Suspect',
+      fpBadgeSuspect: '⚡ Nerf?',
+      fpBadgeZeroThink: '⚡ 0-Think',
+      fpBadgeThrottled: '⚡ Low-Think',
+      fpBadgeSpeed: '⚡ H-Speed',
+      fpBadgeSigBad: '⚠ Bad-Sig',
       fpBadgeHydrogen: (req) => `⚠ Hydrogen (${req}→H)`,
       fpBadgeDowngrade: (req, exec) => `⚠ ${req}→${exec}`,
       fpNoRespId: (lbl) => `No-ID (${lbl})`,
-      fpThinkShort: (v) => `Think ${v}`,
+      fpThinkShort: (v, p) => (p > 0 ? `Think ${v} (${p}%)` : `Think ${v}`),
+      fpSigTink: 'Tink-Sig✓',
+      fpSigClaude: 'Claude-Sig✓',
+      fpPageHeader: 'Session · Nerf & Fingerprint Audit',
+      fpRefreshTip: 'Refresh nerf & fingerprint diagnostics',
+      fpKpiAnomaly: 'Anomaly / Dilution',
+      fpKpiHealthySub: '✓ No downgrade or nerfing',
+      fpKpiAnomalySub: (d, s) => `Routed ${d} · Nerf suspect ${s}`,
+      fpKpiThinkRate: 'Thinking Ratio',
+      fpKpiThinkGood: '✓ Healthy reasoning depth',
+      fpKpiThinkLow: '⚡ Shallow CoT — watch for nerfing',
+      fpKpiThinkNeutral: (t, o) => `Think ${t} / Out ${o}`,
+      fpKpiSpeed: 'Avg Throughput',
+      fpKpiSpeedBand: (fam) => (fam === 'carbon' || fam === 'claude-opus' ? 'Normal 25~65 tok/s' : (fam === 'neon' || fam === 'claude-sonnet' ? 'Normal 35~85 tok/s' : 'Live speed baseline')),
+      fpKpiAuth: 'Origin & Signature',
+      fpKpiSigSub: (n) => (n > 0 ? `🔐 Crypto-signed ${n}` : 'Gateway enum check'),
+      fpDiagSection: '5-Dimension Nerf & Routing Diagnostics',
+      fpDiagPass: '✓ Clean',
+      fpDiagRow1: 'Routing Downgrade / Hydrogen Sub',
+      fpDiagRow2: 'Thinking Throttled / CoT Bypass',
+      fpDiagRow3: 'Same-ID Weight Swap (Hydrogen Speed)',
+      fpDiagRow4: 'Provider Spoof Check (Tink / Claude Sig)',
+      fpDiagRow5: 'Trial Variant Routing (-trial)',
+      fpDiagHits: (n) => `${n} flagged`,
+      fpDiagSigOk: (n) => (n > 0 ? `✓ ${n} signed` : 'Unsigned'),
+      fpExecSection: 'Executed Backend Fingerprints',
+      fpCallAuditSection: 'Per-Call Fingerprint & Thinking Audit',
+      fpFilterAll: (n) => `All (${n})`,
+      fpFilterAnomaly: (n) => `Anomalies (${n})`,
+      fpFilterHydrogen: (n) => `Hydrogen (${n})`,
+      fpNoAnomalyCalls: 'No anomalous or degraded calls under this filter.',
       rangeToday: 'Today',
       range7d: '7D',
       range30d: '30D',
@@ -1122,7 +1196,8 @@
   document.title = L().title;
 
   let workspace = '';
-  let activeTab = 'context'; // 'context' | 'session' | 'quota' | 'history' | 'pricing'
+  let activeTab = 'context'; // 'context' | 'session' | 'fingerprint' | 'quota' | 'history' | 'conversations' | 'pricing'
+  let fpFilter = 'all'; // 'all' | 'anomaly' | 'hydrogen'
   let accountMode = detectAccountMode(); // 'account' | 'combined'
   let privacyMask = detectPrivacyMask();
   let editingAlias = false;
@@ -1349,6 +1424,7 @@
         <div class="tabs">
           <button class="tab${activeTab === 'context' ? ' active' : ''}" data-tab="context">${esc(t.tabContext)}</button>
           <button class="tab${activeTab === 'session' ? ' active' : ''}" data-tab="session">${esc(t.tabSession)}</button>
+          <button class="tab${activeTab === 'fingerprint' ? ' active' : ''}" data-tab="fingerprint">${esc(t.tabFingerprint)}</button>
           <button class="tab${activeTab === 'quota' ? ' active' : ''}" data-tab="quota">${esc(t.tabQuota)}</button>
           <button class="tab${activeTab === 'history' ? ' active' : ''}" data-tab="history">${esc(t.tabHistory)}</button>
           <button class="tab${activeTab === 'conversations' ? ' active' : ''}" data-tab="conversations">${esc(t.tabConversations)}</button>
@@ -1652,13 +1728,14 @@
       </section>`;
   }
 
-  function renderFingerprintSummary(fpSum) {
+  function renderFingerprintSummary(fpSum, clickable = true) {
     const t = L();
     if (!fpSum || !fpSum.total_calls) return '';
     const tot = Number(fpSum.total_calls) || 0;
     const dilPct = Number(fpSum.dilution_rate_pct) || 0;
     const hasDilution = dilPct > 0 || (fpSum.diluted_calls || 0) > 0;
     const hSub = Number(fpSum.hydrogen_sub_calls) || 0;
+    const nerfCnt = Number(fpSum.suspect_calls) || 0;
     const hCalls = Number(fpSum.hydrogen_calls) || 0;
     const hPct = Number(fpSum.hydrogen_rate_pct) || 0;
     const verCalls = Number(fpSum.verified_calls) || 0;
@@ -1673,11 +1750,11 @@
       mainBadge = `<span class="fp-tag num">${esc(t.fpEnumOkTag(dilPct.toFixed(1)))}</span>`;
     }
 
-    let extraBadge = '';
-    if (hSub > 0) {
-      extraBadge = `<span class="fp-tag fp-warn num">${esc(t.fpHydrogenAlert(hSub, tot))}</span>`;
-    } else if (hCalls > 0 && fpSum.primary_requested_family !== 'hydrogen') {
-      extraBadge = `<span class="fp-tag num">${esc(t.fpHydrogenMix(hCalls, tot, hPct.toFixed(1)))}</span>`;
+    const extraBadges = [];
+    if (hSub > 0) extraBadges.push(`<span class="fp-tag fp-warn num">${esc(t.fpHydrogenAlert(hSub, tot))}</span>`);
+    if (nerfCnt > 0) extraBadges.push(`<span class="fp-tag fp-warn num">${esc(t.fpNerfAlert(nerfCnt, tot))}</span>`);
+    if (!hSub && hCalls > 0 && fpSum.primary_requested_family !== 'hydrogen') {
+      extraBadges.push(`<span class="fp-tag num">${esc(t.fpHydrogenMix(hCalls, tot, hPct.toFixed(1)))}</span>`);
     }
 
     const metaText = verCalls > 0
@@ -1694,13 +1771,14 @@
       return `<span class="fp-chip${cls} num">${esc(`${prefix}${idText}${enumPart} ×${g.calls} (${g.share_pct.toFixed(0)}%${tpsPart})`)}</span>`;
     }).join('');
 
+    const jumpAttr = clickable ? ' id="jump-fingerprint" style="cursor:pointer"' : '';
     return `
-      <div class="fp-box${hasDilution ? ' fp-alert' : ''}" title="${esc(t.fpTip)}">
+      <div class="fp-box${hasDilution ? ' fp-alert' : ''}"${jumpAttr} title="${esc(t.fpTip)}">
         <div class="fp-head">
           <div class="fp-title">
-            <span>🧬 ${esc(t.fpTitle)}</span>
+            <span>🧬 ${esc(t.fpTitle)}${clickable ? ' <span class="dim">↗</span>' : ''}</span>
             ${mainBadge}
-            ${extraBadge}
+            ${extraBadges.join('')}
           </div>
           <span class="fp-meta num">${esc(metaText)}</span>
         </div>
@@ -1719,6 +1797,7 @@
     let fpLineHtml = '';
     if (fp) {
       const st = fp.status || 'unverified';
+      const reasons = fp.reasons || [];
       const reqLbl = fp.requested_label || 'Pro';
       const execLbl = fp.executed_label || 'Unknown';
       if (st === 'downgraded') {
@@ -1726,11 +1805,17 @@
           ? `<span class="fp-tag fp-bad">${esc(t.fpBadgeHydrogen(reqLbl))}</span>`
           : `<span class="fp-tag fp-warn">${esc(t.fpBadgeDowngrade(reqLbl, execLbl))}</span>`;
       } else if (st === 'suspect') {
-        badgeHtml = `<span class="fp-tag fp-warn">${esc(t.fpBadgeSuspect)}</span>`;
+        let lbl = t.fpBadgeSuspect;
+        let cls = 'fp-warn';
+        if (reasons.includes('sig_mismatch')) { lbl = t.fpBadgeSigBad; cls = 'fp-bad'; }
+        else if (reasons.includes('zero_think')) lbl = t.fpBadgeZeroThink;
+        else if (reasons.includes('think_throttled')) lbl = t.fpBadgeThrottled;
+        else if (reasons.includes('hydrogen_speed')) lbl = t.fpBadgeSpeed;
+        badgeHtml = `<span class="fp-tag ${cls}">${esc(lbl)}</span>`;
       } else if (st === 'trial') {
         badgeHtml = `<span class="fp-tag fp-trial">${esc(t.fpBadgeTrial)}</span>`;
       } else if (st === 'verified') {
-        badgeHtml = `<span class="fp-tag fp-ok">${esc(t.fpBadgePure)}</span>`;
+        badgeHtml = `<span class="fp-tag fp-ok">${esc(fp.sig_verified ? t.fpBadgePureSig : t.fpBadgePure)}</span>`;
       } else {
         badgeHtml = `<span class="fp-tag">${esc(t.fpBadgeEnum)}</span>`;
       }
@@ -1738,14 +1823,18 @@
       const idPart = fp.response_model || t.fpNoRespId(execLbl);
       const enumPart = fp.enum_id > 0 ? ` · #${fp.enum_id}` : '';
       const chanPart = fp.route_channel === 'bot' ? ' · bot-*' : (fp.route_channel === 'vertex' ? ' · Vertex' : '');
+      const sigPart = fp.sig_verified
+        ? ` · ${fp.sig_kind === 'anthropic' ? t.fpSigClaude : t.fpSigTink}`
+        : '';
       const rightParts = [];
       if (fp.tok_per_sec > 0) rightParts.push(`${fp.tok_per_sec.toFixed(1)} tok/s`);
-      rightParts.push(t.fpThinkShort(fmtTok(c.thinking_tokens || 0)));
+      const thPct = Math.round(Number(fp.think_pct) || 0);
+      rightParts.push(t.fpThinkShort(fmtTok(c.thinking_tokens || 0), thPct));
 
       const lineCls = fp.is_diluted ? ' amber' : '';
       fpLineHtml = `
         <div class="fp-line num">
-          <span class="${lineCls.trim()}">${esc(`${idPart}${enumPart}${chanPart}`)}</span>
+          <span class="${lineCls.trim()}">${esc(`${idPart}${enumPart}${chanPart}${sigPart}`)}</span>
           <span>${esc(rightParts.join(' · '))}</span>
         </div>`;
     }
@@ -1767,6 +1856,140 @@
           <span>${esc(t.cacheHitShort)} ${c.cache_hit_rate.toFixed(0)}%</span>
         </div>
       </div>`;
+  }
+
+  function renderFingerprintView() {
+    const t = L();
+    if (!sessionData) return `<p class="empty">${esc(t.loadingSession)}</p>`;
+    if (sessionData.error === 'no-conversation') return `<p class="empty">${esc(t.noConversation)}</p>`;
+    if (sessionData.error === 'no-database') return `<p class="empty">${esc(t.noDatabase)}</p>`;
+    if (sessionData.error) return `<p class="empty">${esc(t.sessionFailed)}${esc(sessionData.message || sessionData.error)}</p>`;
+
+    const sw = sessionData.swarm;
+    const useSwarm = Boolean(sw && sessionScope === 'swarm');
+    const s = useSwarm ? sw.summary : sessionData.summary;
+    const fpSum = (useSwarm ? (sw.fingerprint_summary || sessionData.fingerprint_summary) : sessionData.fingerprint_summary) || {};
+    const allRecent = useSwarm ? (sw.recent_calls || sessionData.recent_calls || []) : (sessionData.recent_calls || []);
+    const timeStr = new Date(sessionData.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    const tot = Number(fpSum.total_calls || s.calls || 0);
+    const dilPct = Number(fpSum.dilution_rate_pct || 0);
+    const downCnt = Number(fpSum.downgraded_calls || 0);
+    const suspCnt = Number(fpSum.suspect_calls || 0);
+    const throtCnt = Number(fpSum.throttled_calls || 0);
+    const spdCnt = Number(fpSum.speed_anomaly_calls || 0);
+    const sigBadCnt = Number(fpSum.sig_mismatch_calls || 0);
+    const sigOkCnt = Number(fpSum.sig_verified_calls || 0);
+    const verCnt = Number(fpSum.verified_calls || 0);
+    const trialCnt = Number(fpSum.trial_calls || 0);
+    const avgThinkPct = Number(fpSum.avg_think_pct || 0);
+    const avgTps = Number(fpSum.avg_tok_per_sec || 0);
+    const primFam = fpSum.primary_requested_family || 'unknown';
+    const primTier = Number(fpSum.primary_requested_tier || 0);
+
+    const hasDilution = dilPct > 0 || (downCnt + suspCnt) > 0;
+    const thinkIsLow = primTier >= 3 && tot >= 3 && avgThinkPct < 8.0 && verCnt > 0;
+    const thinkSubText = primTier >= 3 && verCnt > 0
+      ? (thinkIsLow ? t.fpKpiThinkLow : t.fpKpiThinkGood)
+      : t.fpKpiThinkNeutral(fmtTok(s.thinking_tokens || 0), fmtTok(s.output_tokens || 0));
+
+    const anomalyCalls = allRecent.filter((c) => c.fingerprint?.is_diluted);
+    const hydrogenCalls = allRecent.filter((c) => c.fingerprint?.is_hydrogen || c.fingerprint?.is_hydrogen_sub);
+    const filteredCalls = fpFilter === 'anomaly'
+      ? anomalyCalls
+      : (fpFilter === 'hydrogen' ? hydrogenCalls : allRecent);
+
+    const diagRows = [
+      { label: t.fpDiagRow1, bad: downCnt > 0, text: downCnt > 0 ? t.fpDiagHits(downCnt) : t.fpDiagPass, cls: downCnt > 0 ? 'fp-bad' : 'fp-ok' },
+      { label: t.fpDiagRow2, bad: throtCnt > 0, text: throtCnt > 0 ? t.fpDiagHits(throtCnt) : t.fpDiagPass, cls: throtCnt > 0 ? 'fp-warn' : 'fp-ok' },
+      { label: t.fpDiagRow3, bad: spdCnt > 0, text: spdCnt > 0 ? t.fpDiagHits(spdCnt) : t.fpDiagPass, cls: spdCnt > 0 ? 'fp-warn' : 'fp-ok' },
+      { label: t.fpDiagRow4, bad: sigBadCnt > 0, text: sigBadCnt > 0 ? t.fpDiagHits(sigBadCnt) : t.fpDiagSigOk(sigOkCnt), cls: sigBadCnt > 0 ? 'fp-bad' : (sigOkCnt > 0 ? 'fp-ok' : '') },
+      { label: t.fpDiagRow5, bad: false, text: trialCnt > 0 ? `🧪 ${trialCnt}` : '0', cls: trialCnt > 0 ? 'fp-trial' : '' },
+    ];
+
+    return `
+      <div class="top" style="margin-bottom:${sw ? '6' : '10'}px">
+        <div class="model"><span class="live on"></span>${esc(t.fpPageHeader)}</div>
+        <button id="refresh-fp" title="${esc(t.fpRefreshTip)}">↻</button>
+      </div>
+      ${sw ? `
+        <div class="pills" style="margin-bottom:10px">
+          <button class="pill${useSwarm ? ' active-pill' : ''}" data-scope="swarm">${esc(t.swarmAll(sw.member_count))}</button>
+          <button class="pill${!useSwarm ? ' active-pill' : ''}" data-scope="self">${esc(t.swarmSelf)}</button>
+        </div>` : ''}
+      <div class="kpis">
+        <div class="kpi">
+          <div class="k"><span>${esc(t.fpKpiAnomaly)}</span></div>
+          <div class="v num ${hasDilution ? 'amber' : 'green'}">${dilPct.toFixed(1)}%</div>
+          <div class="s num ${hasDilution ? 'amber' : 'green'}">${esc(hasDilution ? t.fpKpiAnomalySub(downCnt, suspCnt) : t.fpKpiHealthySub)}</div>
+        </div>
+        <div class="kpi">
+          <div class="k"><span>${esc(t.fpKpiThinkRate)}</span></div>
+          <div class="v num ${thinkIsLow ? 'amber' : ''}">${avgThinkPct.toFixed(1)}%</div>
+          <div class="s num ${thinkIsLow ? 'amber' : (primTier >= 3 && verCnt > 0 ? 'green' : '')}">${esc(thinkSubText)}</div>
+        </div>
+        <div class="kpi">
+          <div class="k"><span>${esc(t.fpKpiSpeed)}</span></div>
+          <div class="v num">${avgTps > 0 ? `${avgTps.toFixed(1)}` : '--'} <span class="dim" style="font-size:12px;font-weight:400">tok/s</span></div>
+          <div class="s num">${esc(t.fpKpiSpeedBand(primFam))}</div>
+        </div>
+        <div class="kpi">
+          <div class="k"><span>${esc(t.fpKpiAuth)}</span></div>
+          <div class="v num">${verCnt}/${tot}</div>
+          <div class="s num ${sigOkCnt > 0 ? 'green' : ''}">${esc(t.fpKpiSigSub(sigOkCnt))}</div>
+        </div>
+      </div>
+
+      <section style="margin-top:4px">
+        <h2>${esc(t.fpDiagSection)}</h2>
+        ${diagRows.map((r) => `
+          <div class="list-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0">
+            <span style="font-size:12px">${esc(r.label)}</span>
+            <span class="fp-tag ${r.cls} num">${esc(r.text)}</span>
+          </div>`).join('')}
+      </section>
+
+      ${(fpSum.by_executed && fpSum.by_executed.length) ? `
+        <section>
+          <h2>${esc(t.fpExecSection)} <span class="hint">${esc(t.modelCount(fpSum.by_executed.length))}</span></h2>
+          ${fpSum.by_executed.map((g) => {
+            const idName = g.response_model || g.executed_slug || g.executed_label || 'unknown';
+            const enumTxt = g.enum_id > 0 ? `#${g.enum_id}` : '';
+            const badge = g.is_diluted
+              ? `<span class="fp-tag fp-bad">${esc(t.fpDiagHits(g.diluted_calls))}</span>`
+              : (g.is_trial ? `<span class="fp-tag fp-trial">${esc(t.fpBadgeTrial)}</span>` : (g.resp_verified ? `<span class="fp-tag fp-ok">${esc(t.fpBadgePure)}</span>` : `<span class="fp-tag">${esc(t.fpBadgeEnum)}</span>`));
+            return `
+              <div class="list-item">
+                <div class="list-top">
+                  <div class="call-head-left">
+                    <span class="list-name" style="font-family:var(--vscode-editor-font-family,ui-monospace,monospace)">${esc(idName)}</span>
+                    ${enumTxt ? `<span class="qtag num">${esc(enumTxt)}</span>` : ''}
+                    ${badge}
+                  </div>
+                  <span class="list-cost num">${g.share_pct.toFixed(1)}%</span>
+                </div>
+                <div class="list-sub num">
+                  <span>${esc(t.callsCount(g.calls))} · ${esc(g.executed_label)}</span>
+                  <span>${g.avg_tok_per_sec > 0 ? `${g.avg_tok_per_sec.toFixed(1)} tok/s` : ''}</span>
+                </div>
+              </div>`;
+          }).join('')}
+        </section>` : ''}
+
+      <section>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+          <h2 style="margin:0">${esc(t.fpCallAuditSection)}</h2>
+          <div class="pills">
+            <button class="pill${fpFilter === 'all' ? ' active-pill' : ''}" data-fp-filter="all">${esc(t.fpFilterAll(allRecent.length))}</button>
+            <button class="pill${fpFilter === 'anomaly' ? ' active-pill' : ''}" data-fp-filter="anomaly">${esc(t.fpFilterAnomaly(anomalyCalls.length))}</button>
+            ${hydrogenCalls.length > 0 ? `<button class="pill${fpFilter === 'hydrogen' ? ' active-pill' : ''}" data-fp-filter="hydrogen">${esc(t.fpFilterHydrogen(hydrogenCalls.length))}</button>` : ''}
+          </div>
+        </div>
+        ${filteredCalls.length
+          ? filteredCalls.slice(0, 60).map((c) => renderRecentCallRow(c, useSwarm)).join('')
+          : `<p class="empty" style="margin:18px 4px">${esc(t.fpNoAnomalyCalls)}</p>`}
+      </section>
+      <footer><span>${esc(t.callsCount(tot))}</span><span>${esc(t.updatedAt(timeStr))}</span></footer>`;
   }
 
   function renderSessionView() {
@@ -2280,11 +2503,11 @@
 
   function renderAll(force = false) {
     const key = JSON.stringify({
-      lang, activeTab, accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
+      lang, activeTab, fpFilter, accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
       selectedAccount, claimingUnassigned, accountsSummary,
       historyRange, historySearch, historySourceFilter, convSort, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
       report: activeTab === 'context' ? report : null,
-      sessionData: (activeTab === 'context' || activeTab === 'session') ? sessionData : null,
+      sessionData: (activeTab === 'context' || activeTab === 'session' || activeTab === 'fingerprint') ? sessionData : null,
       quotaData: (activeTab === 'context' || activeTab === 'quota') ? quotaData : null,
       historyData: (activeTab === 'history' || activeTab === 'conversations') ? historyData : null,
       pricingLen: activeTab === 'pricing' ? pricingDraft.length : 0,
@@ -2295,6 +2518,7 @@
     let body = '';
     if (activeTab === 'context') body = renderContextView();
     else if (activeTab === 'session') body = renderSessionView();
+    else if (activeTab === 'fingerprint') body = renderFingerprintView();
     else if (activeTab === 'quota') body = renderQuotaView();
     else if (activeTab === 'history') body = renderHistoryView();
     else if (activeTab === 'conversations') body = renderConversationsView();
@@ -2317,7 +2541,7 @@
         renderAll(true);
         if (activeTab === 'history' || activeTab === 'conversations') fetchHistory();
         if (activeTab === 'pricing') fetchPricing();
-        if (activeTab === 'session') fetchSession();
+        if (activeTab === 'session' || activeTab === 'fingerprint') fetchSession();
         if (activeTab === 'quota') fetchQuota(false);
       });
     });
@@ -2491,6 +2715,25 @@
         fetchQuota(false);
       });
     }
+
+    const jumpFp = document.getElementById('jump-fingerprint');
+    if (jumpFp) {
+      jumpFp.addEventListener('click', () => {
+        activeTab = 'fingerprint';
+        renderAll(true);
+        fetchSession();
+      });
+    }
+
+    const refreshFpBtn = document.getElementById('refresh-fp');
+    if (refreshFpBtn) refreshFpBtn.addEventListener('click', () => fetchSession());
+
+    main.querySelectorAll('[data-fp-filter]').forEach((el) => {
+      el.addEventListener('click', () => {
+        fpFilter = el.getAttribute('data-fp-filter') || 'all';
+        renderAll(true);
+      });
+    });
 
     const refreshQuotaBtn = document.getElementById('refresh-quota');
     if (refreshQuotaBtn) refreshQuotaBtn.addEventListener('click', () => fetchQuota(true));
@@ -2836,7 +3079,7 @@
   function refreshForAccountChange() {
     if (activeTab === 'context') {
       Promise.all([fetchSession(), fetchQuota(false)]).then(() => renderAll(true));
-    } else if (activeTab === 'session') {
+    } else if (activeTab === 'session' || activeTab === 'fingerprint') {
       fetchSession();
     } else if (activeTab === 'quota') {
       fetchQuota(false);
@@ -2907,7 +3150,7 @@
         quotaPollCounter += 1;
         await Promise.all(tasks);
         renderAll();
-      } else if (activeTab === 'session') {
+      } else if (activeTab === 'session' || activeTab === 'fingerprint') {
         await fetchSession();
       } else if (activeTab === 'quota' && !editingQuotaId) {
         await fetchQuota(false);
