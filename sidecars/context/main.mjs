@@ -13,6 +13,12 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
+import {
+  generateChallenges,
+  loadDetectorData,
+  scoreOutputsWithDetector,
+  selectSessionSamples,
+} from './lm_detector.mjs';
 
 const SELF_FILE = fileURLToPath(import.meta.url);
 const HERE = dirname(SELF_FILE);
@@ -466,8 +472,43 @@ async function sessionUsage(conversationId, accountMode = 'combined', requestedA
   ];
   if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
   const out = await run(cmd, args);
+  const parsedSession = JSON.parse(out);
+  let lmdAnalysis = null;
+  if (Array.isArray(parsedSession.lmd_samples) && parsedSession.lmd_samples.length > 0) {
+    try {
+      const selected = selectSessionSamples(parsedSession.lmd_samples);
+      if (selected.length > 0) {
+        const lastSample = selected[selected.length - 1];
+        const claimedFamily = lastSample.claimed_family
+          || parsedSession.fingerprint_summary?.primary_requested_family
+          || '';
+        const claimedLabel = lastSample.claimed_label
+          || parsedSession.fingerprint_summary?.primary_requested_label
+          || '';
+        const scored = await scoreOutputsWithDetector(selected, DATA_DIR, {
+          claimedFamily,
+          claimedLabel,
+          topK: 8,
+        });
+        lmdAnalysis = {
+          ...scored,
+          auto_from_session: true,
+          sample_steps: selected.map((s) => s.step_idx),
+          latest_sample_ts: lastSample.timestamp || 0,
+          total_session_samples: parsedSession.lmd_samples.length,
+        };
+      }
+    } catch (err) {
+      lmdAnalysis = {
+        error: 'lmd_failed',
+        message: err.message || 'lm-detector 评分失败',
+        auto_from_session: true,
+      };
+    }
+  }
   const result = {
-    ...JSON.parse(out),
+    ...parsedSession,
+    lmd_analysis: lmdAnalysis,
     active_account: active,
     accounts_summary: ledger,
     updatedAt: new Date().toISOString(),
@@ -1573,7 +1614,7 @@ function checkAndMaybeUpdate({ forceCheck = false, applyNow = false } = {}) {
 
       if (behind > 0 && (applyNow || cfg.auto_update) && !dirty) {
         await runGit(['pull', '--ff-only', 'origin', 'main'], 15000);
-        reportCache.clear();
+        cache.clear();
         sessionUsageCache.clear();
         behind = 0;
         justUpdated = true;
@@ -1609,6 +1650,34 @@ function checkAndMaybeUpdate({ forceCheck = false, applyNow = false } = {}) {
   updateLock = next.then(() => {}, () => {});
   return next;
 }
+
+app.api('/api/lmd/challenge', async (data) => {
+  try {
+    const count = Math.max(1, Math.min(3, parseInt(data.count, 10) || 1));
+    const lang = data.lang === 'en' ? 'en' : 'zh';
+    const challenges = generateChallenges(count, lang);
+    // Warm up the 78-model reference cache asynchronously so scoring is instant once the reply arrives
+    loadDetectorData(DATA_DIR).catch(() => {});
+    return { challenges, updatedAt: new Date().toISOString() };
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
+app.api('/api/lmd/score', async (data) => {
+  try {
+    const rawOutputs = typeof data.outputs === 'string' ? JSON.parse(data.outputs) : data.outputs;
+    const claimedFamily = String(data.claimedFamily || '').trim();
+    const claimedLabel = String(data.claimedLabel || '').trim();
+    return await scoreOutputsWithDetector(rawOutputs, DATA_DIR, {
+      claimedFamily,
+      claimedLabel,
+      topK: 10,
+    });
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
 
 app.api('/api/update/status', async (data) => {
   try {

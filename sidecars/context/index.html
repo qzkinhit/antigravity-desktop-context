@@ -559,6 +559,101 @@
     border-color: color-mix(in srgb, var(--c-green) 55%, transparent);
     background: color-mix(in srgb, var(--c-green) 10%, transparent);
   }
+  .lmd-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 9px 10px;
+    margin-top: 4px;
+  }
+  .lmd-desc {
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--dim);
+    margin: 4px 0 8px;
+  }
+  .lmd-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }
+  .lmd-suite-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+    margin-top: 7px;
+    padding-top: 7px;
+    border-top: 1px dashed var(--line);
+  }
+  .lmd-drawer {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .lmd-ta {
+    width: 100%;
+    min-height: 46px;
+    max-height: 110px;
+    resize: vertical;
+    box-sizing: border-box;
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 5px 7px;
+    font-size: 11px;
+    font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  }
+  .lmd-verdict {
+    margin-top: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--fg) 4%, transparent);
+  }
+  .lmd-verdict.v-ok {
+    color: var(--c-green);
+    border-color: color-mix(in srgb, var(--c-green) 45%, transparent);
+    background: color-mix(in srgb, var(--c-green) 8%, transparent);
+  }
+  .lmd-verdict.v-warn {
+    color: var(--c-amber);
+    border-color: color-mix(in srgb, var(--c-amber) 50%, transparent);
+    background: color-mix(in srgb, var(--c-amber) 9%, transparent);
+  }
+  .lmd-verdict.v-bad {
+    color: var(--c-sysmsg);
+    border-color: color-mix(in srgb, var(--c-sysmsg) 55%, transparent);
+    background: color-mix(in srgb, var(--c-sysmsg) 10%, transparent);
+  }
+  .lmd-rank-row {
+    display: grid;
+    grid-template-columns: 28px minmax(96px, 1.3fr) minmax(56px, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    font-size: 11.5px;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
+  }
+  .lmd-rank-row:last-child { border-bottom: none; }
+  .lmd-bar {
+    height: 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--fg) 9%, transparent);
+    overflow: hidden;
+  }
+  .lmd-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--c-agent);
+  }
 
   .files li { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 3px 0; }
   .files .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -873,6 +968,31 @@
       updAvailMsg: (v) => `发现新版 v${v}`,
       updDirtyMsg: (v) => `发现 v${v}（本地有未提交改动，已跳过覆盖）`,
       updRestartMsg: (v) => `✨ 已拉取 v${v} · 关闭再开启插件即可切换后台`,
+      fpDecodeSub: (d) => `纯解码 ${d} tok/s (剔除思考首字等待)`,
+      fpDecodeInline: (d) => `解码 ${d}t/s`,
+      lmdSection: '🎯 lm-detector 78 模型统计指纹盲测',
+      lmdZeroNote: '按需手动触发 · 平时 0 消耗',
+      lmdDesc: '集成开源 Ikaleio/lm-detector 751 维分布算法（覆盖 Neon / Carbon / Argon / Hydrogen、Claude 4.5~5.5、DeepSeek V3.2~V4.1、Qwen / GLM / Kimi / GPT 等 78 款模型）。平时绝不发包；仅当你主动复制盲测题发给模型时（约 ~400 输出 Token/题），自动从会话提取整数分布并核对真身。',
+      lmdBtnQuick1: '🎲 复制 1 道快速盲测',
+      lmdBtnSuite3: '🎯 生成 3 道校准盲测组',
+      lmdBtnManual: '📝 粘贴外部回复评分',
+      lmdSuiteHint: '建议分 3 轮依次发送，集齐 3 条自动解锁温度 Softmax 置信度：',
+      lmdCopyNth: (i, n) => `📋 第 ${i} 题 (${n}数)`,
+      lmdCopiedNth: (i) => `✓ 已复制第 ${i} 题`,
+      lmdToast1: '已复制 1 道盲测题！直接粘贴到聊天框发送，回复后自动出 78 模型排名',
+      lmdToastNth: (i) => `已复制第 ${i}/3 道盲测题！发完等模型回复后再发下一道`,
+      lmdClaimLabel: '声称模型核对：',
+      lmdClaimAuto: '自动跟随当前会话模型',
+      lmdTaPh1: '回复 ①（必填）：粘贴模型输出的 1..355 整数序列（支持测试任何中转站/外部 API 回复）',
+      lmdTaPh2: '回复 ②（选填）：第 2 条独立采样回复',
+      lmdTaPh3: '回复 ③（选填）：补齐 3 条解锁温度校准概率 (%)',
+      lmdRunBtn: '⚡ 比对 78 模型指纹库',
+      lmdRunning: '计算 751 维特征中…',
+      lmdClearBtn: '清空 / 切回自动',
+      lmdAutoTag: (u) => `📡 已自动捕获本会话盲测 (${u}/3 条)`,
+      lmdManualTag: (u) => `📝 手动粘贴盲测结果 (${u}/3 条)`,
+      lmdSeqMeta: (ac, ss, lbl) => `lag-1 自相关 ${ac} · 近邻步 ${ss}% · ${lbl}`,
+      lmdClaimRowNote: '↳ 声称档位位置',
       rangeToday: '今天',
       range7d: '近7天',
       range30d: '近30天',
@@ -1194,6 +1314,31 @@
       updAvailMsg: (v) => `Update v${v} available`,
       updDirtyMsg: (v) => `v${v} available (local edits detected, skipped pull)`,
       updRestartMsg: (v) => `✨ Pulled v${v} · Toggle plugin off/on to reload backend`,
+      fpDecodeSub: (d) => `Pure decode ${d} tok/s (excl. TTFT)`,
+      fpDecodeInline: (d) => `dec ${d}t/s`,
+      lmdSection: '🎯 lm-detector 78-Model Statistical Blind Test',
+      lmdZeroNote: 'On-demand · 0 idle tokens',
+      lmdDesc: 'Powered by open-source Ikaleio/lm-detector 751-D ranker (78 models incl. Neon/Carbon/Argon/Hydrogen, Claude 4.5–5.5, DeepSeek V3.2–V4.1, Qwen/GLM/Kimi/GPT). Zero background requests; copy a challenge into chat (~400 output tokens) for automatic scoring, or paste any external relay reply.',
+      lmdBtnQuick1: '🎲 Copy 1 Quick Challenge',
+      lmdBtnSuite3: '🎯 Generate 3-Prompt Calibrated Suite',
+      lmdBtnManual: '📝 Paste External Reply',
+      lmdSuiteHint: 'Send in 3 separate turns to unlock temperature-calibrated Softmax probability:',
+      lmdCopyNth: (i, n) => `📋 Prompt #${i} (${n})`,
+      lmdCopiedNth: (i) => `✓ Copied #${i}`,
+      lmdToast1: 'Copied 1 challenge! Paste & send in chat — auto-ranked once answered.',
+      lmdToastNth: (i) => `Copied challenge #${i}/3! Send one per turn.`,
+      lmdClaimLabel: 'Verify against:',
+      lmdClaimAuto: 'Auto (current session model)',
+      lmdTaPh1: 'Reply #1 (required): paste 1..355 integer sequence from any model or relay',
+      lmdTaPh2: 'Reply #2 (optional): 2nd independent reply',
+      lmdTaPh3: 'Reply #3 (optional): 3rd reply unlocks calibrated Softmax %',
+      lmdRunBtn: '⚡ Score Against 78 Models',
+      lmdRunning: 'Scoring 751-D features…',
+      lmdClearBtn: 'Clear / Auto',
+      lmdAutoTag: (u) => `📡 Auto-scored from chat (${u}/3)`,
+      lmdManualTag: (u) => `📝 Manual paste score (${u}/3)`,
+      lmdSeqMeta: (ac, ss, lbl) => `lag-1 autocorr ${ac} · small-step ${ss}% · ${lbl}`,
+      lmdClaimRowNote: '↳ claimed tier',
       rangeToday: 'Today',
       range7d: '7D',
       range30d: '30D',
@@ -1313,6 +1458,13 @@
   let loadedUiVersion = '';
   let showUpdateBar = false;
   let checkingUpdate = false;
+  let lmdChallenges = [];
+  let lmdCopiedIdx = -1;
+  let lmdDrawerOpen = false;
+  let lmdManualInputs = ['', '', ''];
+  let lmdManualClaim = '';
+  let lmdScoring = false;
+  let manualLmdResult = null;
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -1963,6 +2115,9 @@
         : '';
       const rightParts = [];
       if (fp.tok_per_sec > 0) rightParts.push(`${fp.tok_per_sec.toFixed(1)} tok/s`);
+      if (fp.decode_tok_per_sec > 0 && Math.abs(fp.decode_tok_per_sec - (fp.tok_per_sec || 0)) >= 8) {
+        rightParts.push(t.fpDecodeInline(Math.round(fp.decode_tok_per_sec)));
+      }
       const thPct = Math.round(Number(fp.think_pct) || 0);
       rightParts.push(t.fpThinkShort(fmtTok(c.thinking_tokens || 0), thPct));
 
@@ -2002,6 +2157,151 @@
       </div>`;
   }
 
+  function renderLmdCabin(fpSum) {
+    const t = L();
+    const activeLmd = manualLmdResult || sessionData?.lmd_analysis || null;
+    const claimOptions = [
+      ['', t.lmdClaimAuto],
+      ['gemini-pro-neon|Gemini Pro (Neon)', 'Gemini Pro (Neon)'],
+      ['gemini-pro-carbon|Gemini Pro (Carbon)', 'Gemini Pro (Carbon)'],
+      ['gemini-pro-argon|Gemini Pro (Argon)', 'Gemini Pro (Argon)'],
+      ['gemini-3.1-pro|Gemini 3.1 Pro', 'Gemini 3.1 Pro'],
+      ['claude-opus-4.6|Claude Opus 4.6', 'Claude Opus 4.6 / 5.x'],
+      ['claude-sonnet-4.6|Claude Sonnet 4.6', 'Claude Sonnet 4.6 / 5.x'],
+      ['claude-haiku-4.5|Claude Haiku 4.5', 'Claude Haiku 4.5 / 5.5'],
+      ['gpt|GPT', 'OpenAI GPT-5 / GPT-6'],
+      ['deepseek|DeepSeek V4', 'DeepSeek V3.2 / V4'],
+      ['qwen|Qwen', 'Qwen 3.8 / 4'],
+      ['glm|GLM', 'GLM 5.2 ~ 5.4'],
+      ['kimi|Kimi', 'Kimi K2.8 / K3'],
+    ];
+
+    let resultHtml = '';
+    if (activeLmd) {
+      if (activeLmd.error) {
+        resultHtml = `<div class="lmd-verdict v-warn">${esc(activeLmd.message || activeLmd.error)}</div>`;
+      } else {
+        const cm = activeLmd.claim_match;
+        const srcTag = activeLmd.auto_from_session
+          ? t.lmdAutoTag(activeLmd.used_outputs || 0)
+          : t.lmdManualTag(activeLmd.used_outputs || 0);
+        let verdictCls = '';
+        let verdictTxt = '';
+        if (activeLmd.decision === 'not_model' || activeLmd.decision === 'unscorable') {
+          verdictCls = 'v-warn';
+          verdictTxt = `${activeLmd.evidence?.label || ''}：${activeLmd.evidence?.reason || ''}`;
+        } else if (cm) {
+          if (cm.status === 'match') verdictCls = 'v-ok';
+          else if (cm.status === 'cross_vendor_sub') verdictCls = 'v-bad';
+          else if (cm.status === 'tier_downgrade' || cm.status === 'warn_mismatch') verdictCls = 'v-warn';
+          const icon = cm.status === 'match' ? '✓ ' : (cm.status === 'cross_vendor_sub' ? '🚨 ' : (cm.status === 'tier_downgrade' ? '⚠ ' : '≈ '));
+          verdictTxt = `${icon}${cm.summary}`;
+        } else if (activeLmd.prediction_name) {
+          verdictCls = 'v-ok';
+          verdictTxt = `Top 1: ${activeLmd.prediction_name} (${activeLmd.family_prediction_name || ''})`;
+        }
+
+        const topList = (activeLmd.top_results || []).slice(0, 6);
+        const scores = topList.map((r) => Number(r.score) || 0);
+        const maxS = scores.length ? Math.max(...scores) : 1;
+        const minS = scores.length ? Math.min(...scores, 0) : 0;
+        const spanS = Math.max(maxS - minS, 0.5);
+
+        let extraClaimRow = '';
+        if (cm && cm.best_exact_rank && cm.best_exact_rank > 6 && cm.best_exact_model) {
+          const hit = (activeLmd.top_results || []).find((r) => r.rank === cm.best_exact_rank);
+          const rightTxt = hit
+            ? (hit.probability != null ? `${(hit.probability * 100).toFixed(1)}% · z=${hit.score.toFixed(2)}` : `z=${hit.score.toFixed(2)}`)
+            : `#${cm.best_exact_rank}`;
+          extraClaimRow = `
+            <div class="lmd-rank-row num" style="opacity:0.85">
+              <span class="amber">#${cm.best_exact_rank}</span>
+              <span class="amber" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cm.best_exact_model)}</span>
+              <span class="dim" style="font-size:10.5px">${esc(t.lmdClaimRowNote)}</span>
+              <span class="amber">${esc(rightTxt)}</span>
+            </div>`;
+        }
+
+        const seq = activeLmd.sequence;
+        const seqLine = seq
+          ? t.lmdSeqMeta(seq.autocorrelation, (seq.small_step_share * 100).toFixed(1), activeLmd.evidence?.label || '')
+          : (activeLmd.evidence?.reason || '');
+
+        resultHtml = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap">
+            <span class="fp-tag fp-ok num">${esc(srcTag)}</span>
+            ${manualLmdResult ? `<button id="lmd-clear-manual" style="padding:1px 7px;font-size:10.5px">${esc(t.lmdClearBtn)}</button>` : ''}
+          </div>
+          ${verdictTxt ? `<div class="lmd-verdict ${verdictCls}">${esc(verdictTxt)}</div>` : ''}
+          ${topList.length ? `
+            <div style="margin-top:6px">
+              ${topList.map((r, idx) => {
+                const barPct = r.probability != null
+                  ? Math.max(4, Math.round(r.probability * 100))
+                  : Math.max(8, Math.round(((r.score - minS) / spanS) * 100));
+                const barColor = idx === 0 ? 'var(--c-green)' : 'var(--c-agent)';
+                const scoreTxt = r.probability != null
+                  ? `${(r.probability * 100).toFixed(1)}% · z=${r.score.toFixed(2)}`
+                  : `z=${r.score.toFixed(2)}`;
+                return `
+                  <div class="lmd-rank-row num">
+                    <span class="${idx === 0 ? 'green' : 'dim'}" style="font-weight:${idx === 0 ? '600' : '400'}">#${r.rank}</span>
+                    <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                      <span style="font-weight:${idx === 0 ? '600' : '400'}">${esc(r.display_name)}</span>
+                      <span class="dim" style="font-size:10px"> · ${esc(r.family_name)}</span>
+                    </div>
+                    <div class="lmd-bar"><div class="lmd-bar-fill" style="width:${barPct}%;background:${barColor}"></div></div>
+                    <span class="${idx === 0 ? 'green' : 'dim'}" style="font-size:11px;white-space:nowrap">${esc(scoreTxt)}</span>
+                  </div>`;
+              }).join('')}
+              ${extraClaimRow}
+            </div>` : ''}
+          ${seqLine ? `<div class="dim num" style="font-size:10.5px;margin-top:5px">${esc(seqLine)}</div>` : ''}`;
+      }
+    }
+
+    return `
+      <section>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px">
+          <h2 style="margin:0">${esc(t.lmdSection)}</h2>
+          <span class="fp-tag fp-ok">${esc(t.lmdZeroNote)}</span>
+        </div>
+        <div class="lmd-card">
+          <div class="lmd-desc">${esc(t.lmdDesc)}</div>
+          <div class="lmd-actions">
+            <button id="lmd-gen-1" class="pill">${esc(t.lmdBtnQuick1)}</button>
+            <button id="lmd-gen-3" class="pill">${esc(t.lmdBtnSuite3)}</button>
+            <button id="lmd-toggle-manual" class="pill${lmdDrawerOpen ? ' active-pill' : ''}">${esc(t.lmdBtnManual)}</button>
+          </div>
+          ${lmdChallenges.length > 1 ? `
+            <div class="lmd-suite-bar">
+              <span class="dim" style="font-size:11px;width:100%">${esc(t.lmdSuiteHint)}</span>
+              ${lmdChallenges.map((ch, idx) => `
+                <button class="pill${lmdCopiedIdx === idx ? ' active-pill' : ''} num" data-lmd-copy-idx="${idx}">
+                  ${esc(lmdCopiedIdx === idx ? t.lmdCopiedNth(idx + 1) : t.lmdCopyNth(idx + 1, ch.expected_count))}
+                </button>`).join('')}
+            </div>` : ''}
+          ${lmdDrawerOpen ? `
+            <div class="lmd-drawer">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px">
+                <span class="dim">${esc(t.lmdClaimLabel)}</span>
+                <select id="lmd-claim-select" style="font-size:11px;padding:2px 6px">
+                  ${claimOptions.map(([val, lbl]) => `<option value="${esc(val)}"${lmdManualClaim === val ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}
+                </select>
+              </div>
+              <textarea class="lmd-ta" data-lmd-ta="0" placeholder="${esc(t.lmdTaPh1)}">${esc(lmdManualInputs[0] || '')}</textarea>
+              <textarea class="lmd-ta" data-lmd-ta="1" placeholder="${esc(t.lmdTaPh2)}">${esc(lmdManualInputs[1] || '')}</textarea>
+              <textarea class="lmd-ta" data-lmd-ta="2" placeholder="${esc(t.lmdTaPh3)}">${esc(lmdManualInputs[2] || '')}</textarea>
+              <div style="display:flex;gap:6px;align-items:center">
+                <button id="lmd-run-manual" class="pill active-pill" ${lmdScoring ? 'disabled' : ''}>${esc(lmdScoring ? t.lmdRunning : t.lmdRunBtn)}</button>
+                <button id="lmd-reset-inputs" class="pill">${esc(t.lmdClearBtn)}</button>
+              </div>
+            </div>` : ''}
+          ${resultHtml}
+        </div>
+      </section>`;
+  }
+
   function renderFingerprintView() {
     const t = L();
     if (!sessionData) return `<p class="empty">${esc(t.loadingSession)}</p>`;
@@ -2029,6 +2329,7 @@
     const trialCnt = Number(fpSum.trial_calls || 0);
     const avgThinkPct = Number(fpSum.avg_think_pct || 0);
     const avgTps = Number(fpSum.avg_tok_per_sec || 0);
+    const avgDecTps = Number(fpSum.avg_decode_tok_per_sec || 0);
     const primFam = fpSum.primary_requested_family || 'unknown';
     const primTier = Number(fpSum.primary_requested_tier || 0);
 
@@ -2115,7 +2416,7 @@
         <div class="kpi">
           <div class="k"><span>${esc(t.fpKpiSpeed)}</span></div>
           <div class="v num">${avgTps > 0 ? `${avgTps.toFixed(1)}` : '--'} <span class="dim" style="font-size:12px;font-weight:400">tok/s</span></div>
-          <div class="s num">${esc(t.fpKpiSpeedBand(primFam))}</div>
+          <div class="s num">${esc(avgDecTps > 0 ? t.fpDecodeSub(avgDecTps.toFixed(1)) : t.fpKpiSpeedBand(primFam))}</div>
         </div>
         <div class="kpi">
           <div class="k"><span>${esc(t.fpKpiAuth)}</span></div>
@@ -2141,6 +2442,8 @@
             <span class="fp-tag ${r.cls} num">${esc(r.text)}</span>
           </div>`).join('')}
       </section>
+
+      ${renderLmdCabin(fpSum)}
 
       ${(fpSum.by_executed && fpSum.by_executed.length) ? `
         <section>
@@ -2695,8 +2998,10 @@
   }
 
   function renderAll(force = false) {
+    if (!force && document.activeElement?.classList?.contains('lmd-ta')) return;
     const key = JSON.stringify({
       lang, activeTab, fpFilter, showUpdateBar, checkingUpdate, updateState,
+      lmdDrawerOpen, lmdScoring, lmdCopiedIdx, lmdChallengesLen: lmdChallenges.length, manualLmdResult,
       accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
       selectedAccount, claimingUnassigned, accountsSummary,
       historyRange, historySearch, historySourceFilter, convSort, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
@@ -2971,6 +3276,149 @@
         renderAll(true);
       });
     });
+
+    const genLmd1Btn = document.getElementById('lmd-gen-1');
+    if (genLmd1Btn) {
+      genLmd1Btn.addEventListener('click', async () => {
+        try {
+          const res = await doFetch(`/api/lmd/challenge?count=1&lang=${lang}`);
+          const data = await res.json();
+          const ch = data?.challenges?.[0];
+          if (ch?.prompt) {
+            lmdChallenges = [ch];
+            lmdCopiedIdx = 0;
+            manualLmdResult = null;
+            await writeClip(ch.prompt);
+            showToast(t.lmdToast1);
+            renderAll(true);
+          }
+        } catch (err) {
+          showToast(err.message || 'Challenge failed');
+        }
+      });
+    }
+
+    const genLmd3Btn = document.getElementById('lmd-gen-3');
+    if (genLmd3Btn) {
+      genLmd3Btn.addEventListener('click', async () => {
+        try {
+          const res = await doFetch(`/api/lmd/challenge?count=3&lang=${lang}`);
+          const data = await res.json();
+          if (Array.isArray(data?.challenges) && data.challenges.length) {
+            lmdChallenges = data.challenges;
+            lmdCopiedIdx = 0;
+            manualLmdResult = null;
+            await writeClip(data.challenges[0].prompt);
+            showToast(t.lmdToastNth(1));
+            renderAll(true);
+          }
+        } catch (err) {
+          showToast(err.message || 'Challenge failed');
+        }
+      });
+    }
+
+    main.querySelectorAll('[data-lmd-copy-idx]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        const idx = Number(el.getAttribute('data-lmd-copy-idx')) || 0;
+        const ch = lmdChallenges[idx];
+        if (!ch?.prompt) return;
+        lmdCopiedIdx = idx;
+        await writeClip(ch.prompt);
+        showToast(t.lmdToastNth(idx + 1));
+        renderAll(true);
+      });
+    });
+
+    const toggleLmdManualBtn = document.getElementById('lmd-toggle-manual');
+    if (toggleLmdManualBtn) {
+      toggleLmdManualBtn.addEventListener('click', () => {
+        lmdDrawerOpen = !lmdDrawerOpen;
+        renderAll(true);
+      });
+    }
+
+    const lmdClaimSel = document.getElementById('lmd-claim-select');
+    if (lmdClaimSel) {
+      lmdClaimSel.addEventListener('change', () => {
+        lmdManualClaim = lmdClaimSel.value || '';
+      });
+    }
+
+    main.querySelectorAll('[data-lmd-ta]').forEach((ta) => {
+      ta.addEventListener('input', () => {
+        const idx = Number(ta.getAttribute('data-lmd-ta')) || 0;
+        lmdManualInputs[idx] = ta.value || '';
+      });
+    });
+
+    const clearLmdBtn = document.getElementById('lmd-clear-manual');
+    if (clearLmdBtn) {
+      clearLmdBtn.addEventListener('click', () => {
+        manualLmdResult = null;
+        renderAll(true);
+      });
+    }
+
+    const resetLmdInputsBtn = document.getElementById('lmd-reset-inputs');
+    if (resetLmdInputsBtn) {
+      resetLmdInputsBtn.addEventListener('click', () => {
+        lmdManualInputs = ['', '', ''];
+        manualLmdResult = null;
+        renderAll(true);
+      });
+    }
+
+    const runLmdManualBtn = document.getElementById('lmd-run-manual');
+    if (runLmdManualBtn) {
+      runLmdManualBtn.addEventListener('click', async () => {
+        if (lmdScoring) return;
+        const compactReply = (raw, idx) => {
+          const s = String(raw || '').trim();
+          if (!s) return null;
+          const exp = lmdChallenges[idx]?.expected_count || 300;
+          if (s.length <= 2400) return { text: s, expected_count: exp };
+          // Preserve integer tokens while keeping URL query compact
+          const nums = Array.from(s.matchAll(/-?\d+/g), (m) => m[0]).slice(0, 600);
+          return { text: nums.join(' '), expected_count: exp };
+        };
+        const outs = [0, 1, 2].map((i) => compactReply(lmdManualInputs[i], i)).filter(Boolean);
+        if (!outs.length) {
+          showToast(t.lmdTaPh1);
+          return;
+        }
+        let claimedFamily = '';
+        let claimedLabel = '';
+        if (lmdManualClaim && lmdManualClaim.includes('|')) {
+          [claimedFamily, claimedLabel] = lmdManualClaim.split('|');
+        } else {
+          const fpSum = sessionData?.fingerprint_summary || {};
+          claimedFamily = fpSum.primary_requested_family || '';
+          claimedLabel = fpSum.primary_requested_label || '';
+        }
+        lmdScoring = true;
+        renderAll(true);
+        try {
+          const qs = new URLSearchParams({
+            outputs: JSON.stringify(outs),
+            claimedFamily,
+            claimedLabel,
+          });
+          const res = await doFetch(`/api/lmd/score?${qs}`);
+          const data = await res.json();
+          if (data.error && data.error !== 'empty') {
+            manualLmdResult = { error: data.error, message: data.message || data.error };
+          } else {
+            manualLmdResult = data;
+          }
+        } catch (err) {
+          manualLmdResult = { error: 'failed', message: err.message || 'Score failed' };
+        } finally {
+          lmdScoring = false;
+          renderAll(true);
+        }
+      });
+    }
 
     const refreshQuotaBtn = document.getElementById('refresh-quota');
     if (refreshQuotaBtn) refreshQuotaBtn.addEventListener('click', () => fetchQuota(true));

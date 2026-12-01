@@ -58,7 +58,12 @@ def make_db(path: Path, calls: list[dict], title: str = "Build feature") -> None
         end_md_parts = [f(1, f(1, ts_start))]
         if c.get("ts_completed"):
             end_md_parts.append(f(7, f(1, int(c["ts_completed"]))))
-        step_pb_end = f(20, f(14, c["sig_blob"])) if c.get("sig_blob") else b""
+        pr_parts = []
+        if c.get("reply_text"):
+            pr_parts.append(f(1, c["reply_text"]))
+        if c.get("sig_blob"):
+            pr_parts.append(f(14, c["sig_blob"]))
+        step_pb_end = f(20, m(*pr_parts)) if pr_parts else b""
         conn.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, 15, 3, ?, ?)",
                      (step_idx, f(1, f(1, ts_start)), b""))
         conn.execute("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, 15, 3, ?, ?)",
@@ -607,6 +612,48 @@ class UsageStatsTest(unittest.TestCase):
         self.assertEqual(w_sp["burn_status"], "spike")
         self.assertAlmostEqual(w_sp["burn_multiplier"], 4.80, places=1)
         self.assertTrue(w_sp["suspect_uncached_billing"])
+
+    def test_lm_detector_sample_extraction_and_decode_throughput(self):
+        """Ported Ikaleio/lm-detector number run parser, DB challenge extraction, and pure decode tok/s."""
+        # 1. `parse_lmd_numbers` splits runs when separated by letters, keeps longest 1..355 run
+        mixed = "共 300 个 1 到 355 整数如下: 47, 203, 999, 12, 289, 156, 84 end 1, 2, 3"
+        self.assertEqual(usage_stats.parse_lmd_numbers(mixed), [47, 203, 12, 289, 156, 84])
+
+        # 2. Auto-extract challenge replies from conversation DB + pure visible decode speed
+        now = 1_750_300_000
+        seq_295 = ", ".join(str(((i * 73 + 19) % 355) + 1) for i in range(295))
+        lmd_db = self.app_dir / "70000000-0000-0000-0000-000000000001.db"
+        make_db(
+            lmd_db,
+            [
+                {
+                    "ts": now - 30,
+                    "planner": "gemini-4-neon-high",
+                    "resp_model": "gemini-4-neon",
+                    "display": "Gemini 4 Neon (High)",
+                    "enum_id": 1532,
+                    "in": 3_000,
+                    "out": 1_200,
+                    "think": 600,
+                    "ttft_s": 8,
+                    "stream_s": 5,
+                    "reply_text": seq_295,
+                },
+            ],
+            title="请逐项选择 295 个 1 到 355（含端点）的整数。",
+        )
+        res = usage_stats.aggregate_session(lmd_db, self.rules, include_swarm=False)
+        samples = res["lmd_samples"]
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0]["expected_count"], 295)
+        self.assertEqual(samples[0]["parsed_count"], 295)
+        self.assertEqual(samples[0]["claimed_family"], "neon")
+
+        # Pure streaming decode speed: (1200 - 600) visible tokens / 5s = 120.0 tok/s, while overall tok/s = 1200 / 13s = 92.3
+        fp = res["recent_calls"][0]["fingerprint"]
+        self.assertAlmostEqual(fp["decode_tok_per_sec"], 120.0, places=1)
+        self.assertAlmostEqual(fp["tok_per_sec"], 92.3, places=1)
+        self.assertAlmostEqual(res["fingerprint_summary"]["avg_decode_tok_per_sec"], 120.0, places=1)
 
 
 if __name__ == "__main__":

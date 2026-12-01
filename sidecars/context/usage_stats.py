@@ -1292,6 +1292,122 @@ def _resolve_enum_slug(enum_or_ph: int | str, lookup: dict[str, tuple[str, str]]
     return ""
 
 
+LMD_EXP_RE = re.compile(
+    r"(\d{2,3})\s*(?:个\s*1\s*(?:到|至|~|-|–)\s*355|integers\s+from\s+1\s+to\s+355)",
+    re.I,
+)
+
+
+def parse_lmd_numbers(text: str) -> list[int]:
+    """Port of Ikaleio/lm-detector `parseNumbers`: longest 1..355 integer run not broken by letters."""
+    if not text:
+        return []
+    runs: list[list[int]] = []
+    current: list[int] = []
+    prev_end = 0
+    for m in re.finditer(r"\d+", text):
+        sep = text[prev_end : m.start()]
+        val = int(m.group(0))
+        if current and any(ch.isalpha() for ch in sep):
+            runs.append(current)
+            current = []
+        if 1 <= val <= 355:
+            current.append(val)
+        prev_end = m.end()
+    if current:
+        runs.append(current)
+    best: list[int] = []
+    for r in runs:
+        if len(r) > len(best):
+            best = r
+    return best
+
+
+def extract_lmd_samples(db_path: Path, aliases: dict[str, tuple[str, str]] | None = None) -> list[dict]:
+    """Auto-extract `lm-detector` 1..355 integer challenge replies from a conversation DB's `steps` table."""
+    lookup = aliases if aliases is not None else BUILTIN_MODEL_ALIASES
+    uri = "file:" + db_path.as_posix() + "?mode=ro"
+    samples: list[dict] = []
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error:
+        return samples
+    try:
+        pending_expected = 300
+        for sidx, stype, sm, sp in conn.execute("SELECT idx, step_type, metadata, step_payload FROM steps WHERE step_type IN (14, 15) ORDER BY idx ASC"):
+            if not sp:
+                continue
+            pb = Msg(sp)
+            if stype == 14:
+                ui = pb.msg(STEP_USER_INPUT)
+                if ui is not None:
+                    utxt = ui.str(2)
+                    em = LMD_EXP_RE.search(utxt)
+                    if em:
+                        n_req = int(em.group(1))
+                        if 80 <= n_req <= 500:
+                            pending_expected = n_req
+            elif stype == 15:
+                pr = pb.msg(20)
+                if pr is None or pr.has(7):
+                    continue
+                rtxt = pr.str(1) or pr.str(8)
+                if not rtxt or len(rtxt) < 160:
+                    continue
+                nums = parse_lmd_numbers(rtxt)
+                min_req = max(80, int((pending_expected * 55 + 99) // 100))
+                if len(nums) >= min_req:
+                    md = Msg(sm) if sm else pb.msg(5)
+                    ts = _extract_step_completion_ts(md) if md is not None else 0
+                    u9 = md.msg(9) if md is not None and md.has(9) else None
+                    enum_id = u9.int(1) if u9 is not None else 0
+                    slug, disp = resolve_model_identity("", "", "", enum_id=enum_id, aliases=lookup) if enum_id else ("", "")
+                    fam, lbl, _, _ = classify_model_tier(slug) if slug else ("unknown", disp or "", 0, False)
+                    samples.append({
+                        "step_idx": int(sidx),
+                        "timestamp": int(ts),
+                        "expected_count": int(pending_expected),
+                        "parsed_count": len(nums),
+                        "claimed_family": fam,
+                        "claimed_label": lbl or disp,
+                        "text": " ".join(str(v) for v in nums[:500]),
+                    })
+
+        if samples:
+            # Refine claimed_family/claimed_label via gen_metadata spans when available
+            span_map: dict[int, tuple[str, str]] = {}
+            for _, data in conn.execute("SELECT idx, data FROM gen_metadata ORDER BY idx ASC"):
+                if not data:
+                    continue
+                gm = Msg(data)
+                chat = gm.msg(1)
+                if chat is None:
+                    continue
+                usage = chat.msg(4)
+                enum_id = usage.int(1) if usage is not None else 0
+                planner = gm.msg(3)
+                p28 = planner.str(28) if planner is not None else ""
+                c19 = chat.str(19)
+                c21 = chat.str(21)
+                slug, disp = resolve_model_identity(p28, c19, c21, enum_id=enum_id, aliases=lookup)
+                fam, lbl, _, _ = classify_model_tier(slug)
+                if fam == "unknown" and not lbl:
+                    continue
+                for raw in gm.fields.get(2, []):
+                    s_list = unpack_varints(raw) if isinstance(raw, bytes) else ([raw] if isinstance(raw, int) else [])
+                    for si in s_list:
+                        span_map[int(si)] = (fam, lbl or disp)
+            for s in samples:
+                hit = span_map.get(s["step_idx"])
+                if hit:
+                    s["claimed_family"], s["claimed_label"] = hit
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+    return samples[-6:]
+
+
 def _detect_step_sig_kind(pb_bytes: bytes | None) -> str:
     """Inspect STEP_PLANNER_RESPONSE (field 20) for Google Tink or Anthropic cryptographic thought_signature."""
     if not pb_bytes:
@@ -1375,6 +1491,8 @@ def _build_call_fingerprint(
     is_worker_route: bool = False,
     raw_display: str = "",
     sig_kind: str = "",
+    stream_s: float = 0.0,
+    resp_tok: int = 0,
 ) -> dict:
     req_slug = normalize_model_slug(req_ident, lookup) or req_ident
     req_fam, req_lbl, req_tier, req_is_orch = classify_model_tier(req_slug or req_ident)
@@ -1402,7 +1520,11 @@ def _build_call_fingerprint(
     if req_fam == "unknown" and exec_fam != "unknown":
         req_fam, req_lbl, req_tier = exec_fam, exec_lbl, exec_tier
 
+    eff_resp_tok = resp_tok if resp_tok > 0 else max(0, out_tok - think_tok)
     tok_s = round(out_tok / dur_s, 1) if dur_s >= 0.1 and out_tok > 0 else 0.0
+    # Pure visible streaming decode speed (`lm-detector` throughput.ts: reasoning stays inside TTFT; ignore <350ms buffered bursts)
+    raw_dec_tps = (eff_resp_tok / stream_s) if (stream_s >= 0.35 and eff_resp_tok >= 32) else 0.0
+    decode_tok_s = round(raw_dec_tps, 1) if 0.0 < raw_dec_tps <= 650.0 else 0.0
     think_pct = round(think_tok / out_tok * 100.0, 1) if out_tok > 0 else 0.0
     think_expected = _is_thinking_expected(req_slug, raw_display, req_fam)
 
@@ -1430,11 +1552,13 @@ def _build_call_fingerprint(
                 if req_tier >= 4 and (
                     (out_tok >= 250 and tok_s >= 155.0)
                     or (250 <= out_tok <= 2500 and tok_s >= 120.0 and think_pct < 8.0)
+                    or (stream_s >= 1.2 and eff_resp_tok >= 250 and decode_tok_s >= 220.0 and think_pct < 12.0)
                 ):
                     reasons.append("hydrogen_speed")
                 elif req_tier == 3 and (
                     (out_tok >= 250 and tok_s >= 165.0)
                     or (250 <= out_tok <= 2500 and tok_s >= 135.0 and think_pct < 5.0)
+                    or (stream_s >= 1.2 and eff_resp_tok >= 250 and decode_tok_s >= 240.0 and think_pct < 8.0)
                 ):
                     reasons.append("hydrogen_speed")
 
@@ -1475,7 +1599,9 @@ def _build_call_fingerprint(
         "route_channel": route_channel,
         "duration_s": round(dur_s, 2),
         "ttft_s": round(ttft_s, 2),
+        "stream_s": round(stream_s, 2),
         "tok_per_sec": tok_s,
+        "decode_tok_per_sec": decode_tok_s,
     }
     _recompute_fp_verdict(fp)
     return fp
@@ -1625,6 +1751,7 @@ def extract_db_fingerprints(
             cw_tok = usage.int(4)
             cr_tok = usage.int(5)
             think_tok = usage.int(9)
+            resp_tok = usage.int(10) or max(0, out_tok - think_tok)
             if in_tok == 0 and out_tok == 0 and cr_tok == 0 and cw_tok == 0:
                 continue
 
@@ -1722,6 +1849,8 @@ def extract_db_fingerprints(
                 is_worker_route=bool(sticky_orch_slug or is_worker_turn),
                 raw_display=c21,
                 sig_kind=sig_kind,
+                stream_s=stream_s,
+                resp_tok=resp_tok,
             )
             ordered_keys.append(key_idx)
 
@@ -1785,6 +1914,7 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
     total_out_tok = 0
     total_think_tok = 0
     tps_vals: list[float] = []
+    dec_tps_vals: list[float] = []
     req_counts: dict[str, tuple[int, str, int]] = {}
     exec_groups: dict[str, dict] = {}
 
@@ -1822,6 +1952,9 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
         tps = float(fp.get("tok_per_sec") or 0.0)
         if tps > 0:
             tps_vals.append(tps)
+        dtps = float(fp.get("decode_tok_per_sec") or 0.0)
+        if dtps > 0:
+            dec_tps_vals.append(dtps)
 
         rfam = str(fp.get("requested_family") or "unknown")
         rlbl = str(fp.get("requested_label") or "Unknown")
@@ -1897,6 +2030,7 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
         "hydrogen_sub_calls": hydrogen_sub_cnt,
         "avg_think_pct": avg_think_pct,
         "avg_tok_per_sec": round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else 0.0,
+        "avg_decode_tok_per_sec": round(sum(dec_tps_vals) / len(dec_tps_vals), 1) if dec_tps_vals else 0.0,
         "primary_requested_family": primary_fam,
         "primary_requested_label": primary_lbl,
         "primary_requested_tier": primary_tier,
@@ -2341,6 +2475,7 @@ def aggregate_session(
         "by_model": models_list,
         "fingerprint_summary": self_fp_summary,
         "billing_diagnostics": self_billing,
+        "lmd_samples": extract_lmd_samples(db_path, aliases=aliases),
         "recent_calls": list(reversed(recent_calls[-80:])),
         "swarm": swarm_obj,
     }
