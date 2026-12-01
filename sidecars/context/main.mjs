@@ -6,7 +6,7 @@
 // catalog (GetAvailableModels), like the agy CLI.
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { homedir } from 'node:os';
@@ -39,6 +39,7 @@ const LEDGER_PATH = join(DATA_DIR, 'account-ledger.json');
 const SNAPSHOTS_PATH = join(DATA_DIR, 'account-snapshots.json');
 const RELAY_CONFIG_PATH = join(DATA_DIR, 'relay-config.json');
 const UPDATE_CONFIG_PATH = join(DATA_DIR, 'update-config.json');
+const LMD_HISTORY_PATH = join(DATA_DIR, 'lmd-history.json');
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 const QUOTA_TTL_MS = 30 * 1000;
 const LEDGER_SYNC_TTL_MS = 8 * 1000;
@@ -492,11 +493,16 @@ async function sessionUsage(conversationId, accountMode = 'combined', requestedA
         });
         lmdAnalysis = {
           ...scored,
+          id: `session:${conversationId}:${selected.map((s) => s.step_idx).join('-')}`,
+          tested_at: lastSample.timestamp || Math.floor(Date.now() / 1000),
+          source: 'session',
           auto_from_session: true,
+          probed_model_label: claimedLabel || claimedFamily || 'Session Model',
           sample_steps: selected.map((s) => s.step_idx),
           latest_sample_ts: lastSample.timestamp || 0,
           total_session_samples: parsedSession.lmd_samples.length,
         };
+        saveLmdHistoryRecord(lmdAnalysis);
       }
     } catch (err) {
       lmdAnalysis = {
@@ -1701,6 +1707,213 @@ function checkAndMaybeUpdate({ forceCheck = false, applyNow = false } = {}) {
   return next;
 }
 
+// --- persistent blind-test history (`lmd-history.json`) ----------------------
+
+const MAX_LMD_HISTORY = 50;
+
+function readLmdHistoryStore() {
+  if (!existsSync(LMD_HISTORY_PATH)) return { version: 1, backfilled: false, records: [] };
+  try {
+    const raw = JSON.parse(readFileSync(LMD_HISTORY_PATH, 'utf8'));
+    if (!raw || typeof raw !== 'object') return { version: 1, backfilled: false, records: [] };
+    return {
+      version: 1,
+      backfilled: Boolean(raw.backfilled),
+      records: Array.isArray(raw.records) ? raw.records : [],
+    };
+  } catch {
+    return { version: 1, backfilled: false, records: [] };
+  }
+}
+
+function writeLmdHistoryStore(store) {
+  try {
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(LMD_HISTORY_PATH, JSON.stringify({
+      version: 1,
+      backfilled: Boolean(store.backfilled),
+      records: (store.records || []).slice(0, MAX_LMD_HISTORY),
+    }, null, 2));
+  } catch { /* ignore */ }
+}
+
+function saveLmdHistoryRecord(rec) {
+  if (!rec || rec.error || !Array.isArray(rec.top_results) || !rec.top_results.length) {
+    return readLmdHistoryStore().records;
+  }
+  const store = readLmdHistoryStore();
+  const id = String(rec.id || `lmd-${Math.floor(Date.now() / 1000)}-${Math.random().toString(36).slice(2, 7)}`);
+  const testedAt = Number(rec.tested_at) > 0 ? Number(rec.tested_at) : Math.floor(Date.now() / 1000);
+  const normalized = {
+    ...rec,
+    id,
+    tested_at: testedAt,
+  };
+  const filtered = store.records.filter((r) => r && r.id !== id);
+  filtered.unshift(normalized);
+  filtered.sort((a, b) => (Number(b.tested_at) || 0) - (Number(a.tested_at) || 0));
+  store.records = filtered.slice(0, MAX_LMD_HISTORY);
+  writeLmdHistoryStore(store);
+  return store.records;
+}
+
+function deleteLmdHistoryRecord(idOrAll) {
+  const store = readLmdHistoryStore();
+  if (idOrAll === 'all') {
+    store.records = [];
+  } else {
+    store.records = store.records.filter((r) => r && r.id !== idOrAll);
+  }
+  writeLmdHistoryStore(store);
+  return store.records;
+}
+
+let backfillPromise = null;
+
+async function ensureLmdHistoryBackfilled() {
+  const store = readLmdHistoryStore();
+  if (store.backfilled) return store.records;
+  if (backfillPromise) return backfillPromise;
+
+  backfillPromise = (async () => {
+    try {
+      if (!existsSync(CONVERSATIONS)) {
+        writeLmdHistoryStore({ ...store, backfilled: true });
+        return store.records;
+      }
+      const cutoffMs = Date.now() - 7 * 86400 * 1000;
+      const candidates = [];
+      for (const name of readdirSync(CONVERSATIONS)) {
+        if (!name.endsWith('.db')) continue;
+        const p = join(CONVERSATIONS, name);
+        try {
+          const st = statSync(p);
+          // Probe conversations are compact (<350 KB) and recent
+          if (st.mtimeMs >= cutoffMs && st.size > 2048 && st.size <= 400_000) {
+            candidates.push({ id: name.slice(0, -3), path: p, mtimeSec: Math.floor(st.mtimeMs / 1000) });
+          }
+        } catch { /* ignore */ }
+      }
+      candidates.sort((a, b) => a.mtimeSec - b.mtimeSec);
+
+      const { cmd, pre } = await findPython();
+      const foundTurns = [];
+      for (const cand of candidates.slice(-24)) {
+        try {
+          const args = [...pre, USAGE_SCRIPT, '--mode', 'session', '--db', cand.path, ...catalogArgs()];
+          if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
+          const parsed = JSON.parse(await run(cmd, args, 10000));
+          if (Array.isArray(parsed.lmd_samples) && parsed.lmd_samples.length > 0) {
+            foundTurns.push({
+              convId: cand.id,
+              mtimeSec: parsed.updated_at || cand.mtimeSec,
+              totalCalls: Number(parsed.summary?.calls || 0),
+              samples: parsed.lmd_samples,
+              summary: parsed.summary || {},
+              fpSum: parsed.fingerprint_summary || {},
+              firstCall: parsed.recent_calls?.[0] || null,
+            });
+          }
+        } catch { /* ignore */ }
+      }
+
+      if (foundTurns.length > 0) {
+        // Group consecutive single-call probe DBs launched within 45s on the same model into 3-prompt suites
+        const groups = [];
+        for (const item of foundTurns) {
+          const fam = item.fpSum.primary_requested_family || '';
+          const prevGrp = groups[groups.length - 1];
+          if (
+            prevGrp
+            && prevGrp.isSingleProbe
+            && item.totalCalls === 1
+            && item.samples.length === 1
+            && prevGrp.items.length < 3
+            && prevGrp.fam === fam
+            && Math.abs(item.mtimeSec - prevGrp.lastTs) <= 60
+          ) {
+            prevGrp.items.push(item);
+            prevGrp.lastTs = Math.max(prevGrp.lastTs, item.mtimeSec);
+          } else {
+            groups.push({
+              isSingleProbe: item.totalCalls === 1 && item.samples.length === 1,
+              fam,
+              lastTs: item.mtimeSec,
+              items: [item],
+            });
+          }
+        }
+
+        for (const grp of groups) {
+          const allSamples = selectSessionSamples(grp.items.flatMap((x) => x.samples));
+          if (!allSamples.length) continue;
+          const firstIt = grp.items[0];
+          const claimedFamily = firstIt.fpSum.primary_requested_family || '';
+          const claimedLabel = firstIt.firstCall?.display_name || firstIt.fpSum.primary_requested_label || claimedFamily;
+          let inTok = 0;
+          let outTok = 0;
+          let thinkTok = 0;
+          let costUsd = 0;
+          let sigOk = 0;
+          const respModels = new Set();
+          const decSpeeds = [];
+          for (const it of grp.items) {
+            inTok += Number(it.summary.total_input_tokens || 0);
+            outTok += Number(it.summary.output_tokens || 0);
+            thinkTok += Number(it.summary.thinking_tokens || 0);
+            costUsd += Number(it.summary.cost_usd || 0);
+            const fp = it.firstCall?.fingerprint;
+            if (fp?.response_model) respModels.add(fp.response_model);
+            if (fp?.sig_verified) sigOk += 1;
+            if (fp?.decode_tok_per_sec > 0) decSpeeds.push(Number(fp.decode_tok_per_sec));
+          }
+          const scored = await scoreOutputsWithDetector(allSamples, DATA_DIR, {
+            claimedFamily,
+            claimedLabel,
+            topK: 8,
+          });
+          const isAuto = grp.isSingleProbe;
+          saveLmdHistoryRecord({
+            ...scored,
+            id: isAuto
+              ? `probe:${grp.items.map((x) => x.convId.slice(0, 8)).join('-')}`
+              : `session:${firstIt.convId}:${allSamples.map((s) => s.step_idx).join('-')}`,
+            tested_at: grp.lastTs,
+            source: isAuto ? 'auto_probe' : 'session',
+            auto_probed: isAuto,
+            auto_from_session: !isAuto,
+            probed_model_label: claimedLabel,
+            telemetry: {
+              calls: grp.items.reduce((a, x) => a + (x.totalCalls || 1), 0),
+              input_tokens: inTok,
+              output_tokens: outTok,
+              thinking_tokens: thinkTok,
+              cost_usd: Number(costUsd.toFixed(5)),
+              response_models: [...respModels],
+              sig_verified_calls: sigOk,
+              avg_decode_tok_per_sec: decSpeeds.length
+                ? Number((decSpeeds.reduce((a, b) => a + b, 0) / decSpeeds.length).toFixed(1))
+                : 0,
+            },
+          });
+        }
+      }
+
+      const finalStore = readLmdHistoryStore();
+      writeLmdHistoryStore({ ...finalStore, backfilled: true });
+      return finalStore.records;
+    } catch {
+      const cur = readLmdHistoryStore();
+      writeLmdHistoryStore({ ...cur, backfilled: true });
+      return cur.records;
+    } finally {
+      backfillPromise = null;
+    }
+  })();
+
+  return backfillPromise;
+}
+
 // --- one-click auto-send model probe (`ConversationService` + `agy` fallback) --
 
 function convServiceRequest(method, body, timeout = 15000) {
@@ -1949,8 +2162,12 @@ async function runAutoProbe(modelId, count = 1, lang = 'zh') {
 
     syncAccountLedger(false).catch(() => {});
 
-    return {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const record = {
       ...scored,
+      id: `probe:${nowSec}-${Math.random().toString(36).slice(2, 6)}`,
+      tested_at: nowSec,
+      source: 'auto_probe',
       auto_probed: true,
       probed_model_id: cleanModel,
       probed_model_label: displayLabel,
@@ -1967,10 +2184,31 @@ async function runAutoProbe(modelId, count = 1, lang = 'zh') {
           : 0,
       },
     };
+    const history = saveLmdHistoryRecord(record);
+    return { ...record, history };
   } finally {
     activeAutoProbeLock = false;
   }
 }
+
+app.api('/api/lmd/history', async () => {
+  try {
+    const records = await ensureLmdHistoryBackfilled();
+    return { records, updatedAt: new Date().toISOString() };
+  } catch (err) {
+    return { error: 'failed', message: err.message, records: readLmdHistoryStore().records };
+  }
+}, 'GET');
+
+app.api('/api/lmd/history/delete', async (data) => {
+  try {
+    const id = String(data.id || '').trim();
+    const records = id ? deleteLmdHistoryRecord(id) : readLmdHistoryStore().records;
+    return { records, updatedAt: new Date().toISOString() };
+  } catch (err) {
+    return { error: 'failed', message: err.message, records: [] };
+  }
+}, 'GET');
 
 app.api('/api/lmd/models', async () => {
   try {
@@ -2008,11 +2246,24 @@ app.api('/api/lmd/score', async (data) => {
     const rawOutputs = typeof data.outputs === 'string' ? JSON.parse(data.outputs) : data.outputs;
     const claimedFamily = String(data.claimedFamily || '').trim();
     const claimedLabel = String(data.claimedLabel || '').trim();
-    return await scoreOutputsWithDetector(rawOutputs, DATA_DIR, {
+    const scored = await scoreOutputsWithDetector(rawOutputs, DATA_DIR, {
       claimedFamily,
       claimedLabel,
       topK: 10,
     });
+    if (scored && !scored.error) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const record = {
+        ...scored,
+        id: `manual:${nowSec}-${Math.random().toString(36).slice(2, 6)}`,
+        tested_at: nowSec,
+        source: 'manual',
+        probed_model_label: claimedLabel || claimedFamily || 'Manual Paste',
+      };
+      const history = saveLmdHistoryRecord(record);
+      return { ...record, history };
+    }
+    return scored;
   } catch (err) {
     return { error: 'failed', message: err.message };
   }

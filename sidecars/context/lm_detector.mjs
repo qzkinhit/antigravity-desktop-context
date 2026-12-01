@@ -928,7 +928,7 @@ function resolveClaimExpectation(claimedFamily = '', claimedLabel = '') {
   return null;
 }
 
-export function evaluateClaimMatch(results, claimedFamily = '', claimedLabel = '') {
+export function evaluateClaimMatch(results, claimedFamily = '', claimedLabel = '', usedOutputs = 3) {
   if (!Array.isArray(results) || !results.length) return null;
   const spec = resolveClaimExpectation(claimedFamily, claimedLabel);
   if (!spec) return null;
@@ -952,10 +952,17 @@ export function evaluateClaimMatch(results, claimedFamily = '', claimedLabel = '
       ? `疑似跨厂商偷换/中转掺水：声称 ${spec.label}，但 78 模型盲测 Top 1 为 ${top1.display_name}（${top1.family_name} 家族），声称模型仅排 ${claimRankTxt}`
       : `家族偏离提醒：Top 1 为 ${top1.display_name}（${top1.family_name}），声称家族最高排 ${claimRankTxt}（建议补齐 3 题复核）`;
   } else if (spec.downgradeIds.includes(top1.model) && (!bestExact || bestExact.rank > top1.rank)) {
-    status = 'tier_downgrade';
-    const claimRankTxt = bestExact ? `第 #${bestExact.rank}（${bestExact.display_name}）` : '靠后';
-    const tag = spec.vendor === 'gemini' ? '疑似同厂降档/掺氢' : '疑似同厂偷降档';
-    summary = `${tag}：声称 ${spec.label}，但输出分布最接近轻量模型 ${top1.display_name}（Top 1），目标档位排在 ${claimRankTxt}`;
+    // Single-sample (`usedOutputs < 3`) has natural variance among sibling models when z-score gap is small (<0.6)
+    const zGap = bestExact ? (Number(top1.score || 0) - Number(bestExact.score || 0)) : 99;
+    if (usedOutputs < 3 && bestExact && bestExact.rank <= 6 && zGap < 0.65) {
+      status = 'close_sibling';
+      summary = `单题同门近似：Top 1 为 ${top1.display_name}，${bestExact.display_name} 紧随第 #${bestExact.rank}（分差仅 ${zGap.toFixed(2)}，单题波动正常，跑 3 题校准更准）`;
+    } else {
+      status = 'tier_downgrade';
+      const claimRankTxt = bestExact ? `第 #${bestExact.rank}（${bestExact.display_name}）` : '靠后';
+      const tag = spec.vendor === 'gemini' ? '疑似同厂降档/掺氢' : '疑似同厂偷降档';
+      summary = `${tag}：声称 ${spec.label}，但输出分布最接近轻量模型 ${top1.display_name}（Top 1），目标档位排在 ${claimRankTxt}`;
+    }
   } else if (bestExact && bestExact.rank <= 3) {
     status = 'match';
     summary = `盲测指纹吻合：${bestExact.display_name} 位列第 #${bestExact.rank} / ${results.length}（${top1.family_name} 家族一致）`;
@@ -1018,7 +1025,7 @@ export async function scoreOutputsWithDetector(outputs, dataDir, { claimedFamily
 
   const { bank, detector } = await loadDetectorData(dataDir);
   const analysis = analyzeSharedOutputs(cleanOutputs, bank, detector, { allowPartial: true });
-  const claimMatch = evaluateClaimMatch(analysis.results, claimedFamily, claimedLabel);
+  const claimMatch = evaluateClaimMatch(analysis.results, claimedFamily, claimedLabel, analysis.used_outputs);
 
   return {
     decision: analysis.decision,

@@ -727,6 +727,31 @@
     font-size: 10.5px;
   }
   .diag-sub-item:first-child { border-top: none; padding-top: 2px; }
+  .lmd-hist-box {
+    margin-top: 9px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .lmd-hist-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 7px;
+    margin-top: 4px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    cursor: pointer;
+    font-size: 11px;
+  }
+  .lmd-hist-row:hover {
+    border-color: color-mix(in srgb, var(--c-agent) 55%, var(--line));
+  }
+  .lmd-hist-row.active-hist {
+    border-color: var(--c-agent);
+    background: color-mix(in srgb, var(--c-agent) 9%, var(--bg));
+  }
 
   .files li { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 3px 0; }
   .files .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1512,8 +1537,42 @@
   const L = () => I18N[lang] || I18N.zh;
   document.title = L().title;
 
+  const LMD_HIST_KEY = 'antigravity.context.lmdHistory.v1';
+  const TAB_RESTORE_KEY = 'antigravity.context.activeTab';
+
+  function readLocalLmdHistory() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LMD_HIST_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch { return []; }
+  }
+
+  function writeLocalLmdHistory(list) {
+    try {
+      localStorage.setItem(LMD_HIST_KEY, JSON.stringify((list || []).slice(0, 40)));
+    } catch { /* ignore */ }
+  }
+
+  function mergeLmdRecords(a = [], b = []) {
+    const map = new Map();
+    for (const item of [...a, ...b]) {
+      if (!item || item.error || !Array.isArray(item.top_results) || !item.top_results.length) continue;
+      const id = String(item.id || `ts-${item.tested_at || 0}-${item.prediction || ''}`);
+      if (!map.has(id)) map.set(id, { ...item, id });
+    }
+    const merged = [...map.values()];
+    merged.sort((x, y) => (Number(y.tested_at) || 0) - (Number(x.tested_at) || 0));
+    return merged.slice(0, 50);
+  }
+
   let workspace = '';
-  let activeTab = 'context'; // 'context' | 'session' | 'fingerprint' | 'quota' | 'history' | 'conversations' | 'pricing'
+  let activeTab = (() => {
+    try {
+      const saved = sessionStorage.getItem(TAB_RESTORE_KEY);
+      if (saved && ['context', 'session', 'fingerprint', 'quota', 'history', 'conversations', 'pricing'].includes(saved)) return saved;
+    } catch { /* ignore */ }
+    return 'context';
+  })();
   let fpFilter = 'all'; // 'all' | 'anomaly' | 'hydrogen'
   let accountMode = detectAccountMode(); // 'account' | 'combined'
   let privacyMask = detectPrivacyMask();
@@ -1556,6 +1615,9 @@
   let lmdProbeModels = null;
   let lmdSelectedModel = 'gemini-4-carbon-high';
   let lmdAutoProbing = 0;
+  let lmdHistory = readLocalLmdHistory();
+  let selectedLmdId = '';
+  let lmdHistoryLoaded = false;
 
   const DEFAULT_PROBE_MODELS = [
     { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
@@ -1594,6 +1656,17 @@
   function fmtDateShort(iso) {
     if (!iso) return '';
     return iso.slice(5);
+  }
+
+  function fmtFullTime(sec) {
+    if (!sec) return '';
+    const d = new Date(sec * 1000);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${mi}:${ss}`;
   }
 
   function fmtDateTime(sec) {
@@ -2264,7 +2337,22 @@
   function renderLmdCabin(fpSum) {
     const t = L();
     const isZh = lang === 'zh';
-    const activeLmd = manualLmdResult || sessionData?.lmd_analysis || null;
+    if (sessionData?.lmd_analysis && !sessionData.lmd_analysis.error) {
+      lmdHistory = mergeLmdRecords([sessionData.lmd_analysis], lmdHistory);
+    }
+    let activeLmd = null;
+    if (manualLmdResult?.error) {
+      activeLmd = manualLmdResult;
+    } else if (selectedLmdId) {
+      activeLmd = lmdHistory.find((r) => r.id === selectedLmdId) || null;
+    }
+    if (!activeLmd) {
+      activeLmd = (manualLmdResult && !manualLmdResult.error ? manualLmdResult : null)
+        || sessionData?.lmd_analysis
+        || lmdHistory[0]
+        || null;
+    }
+    const activeId = activeLmd?.id || '';
     const probeModels = (Array.isArray(lmdProbeModels) && lmdProbeModels.length) ? lmdProbeModels : DEFAULT_PROBE_MODELS;
     const curProbeModel = probeModels.find((m) => m.id === lmdSelectedModel) || probeModels[0];
     if (curProbeModel && curProbeModel.id !== lmdSelectedModel) {
@@ -2359,10 +2447,11 @@
           ? t.lmdSeqMeta(seq.autocorrelation, (seq.small_step_share * 100).toFixed(1), activeLmd.evidence?.label || '')
           : (activeLmd.evidence?.reason || '');
 
+        const testedTimeTxt = activeLmd.tested_at ? fmtFullTime(activeLmd.tested_at) : '';
         resultHtml = `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:9px;padding-top:8px;border-top:1px solid var(--line);flex-wrap:wrap">
             <span class="fp-tag fp-ok num">${esc(srcTag)}</span>
-            ${manualLmdResult ? `<button id="lmd-clear-manual" style="padding:1px 7px;font-size:10.5px">${esc(t.lmdClearBtn)}</button>` : ''}
+            <span class="dim num" style="font-size:11px">${testedTimeTxt ? `⏰ ${esc(isZh ? `测试时间 ${testedTimeTxt}` : `Tested ${testedTimeTxt}`)}` : ''}</span>
           </div>
           ${verdictTxt ? `<div class="lmd-verdict ${verdictCls}">${esc(verdictTxt)}</div>` : ''}
           ${telHtml}
@@ -2392,6 +2481,41 @@
           ${seqLine ? `<div class="dim num" style="font-size:10.5px;margin-top:5px">${esc(seqLine)}</div>` : ''}`;
       }
     }
+
+    const histHtml = lmdHistory.length ? `
+      <div class="lmd-hist-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <span style="font-size:11.5px;font-weight:600">${esc(isZh ? `📜 盲测历史记录 (${lmdHistory.length} 条 · 点击查看详情)` : `📜 Blind-Test History (${lmdHistory.length} · click to inspect)`)}</span>
+          <button id="lmd-clear-all-hist" style="font-size:10px;padding:1px 6px">${esc(isZh ? '清空历史' : 'Clear all')}</button>
+        </div>
+        <div style="max-height:190px;overflow-y:auto;margin-top:2px">
+          ${lmdHistory.map((rec) => {
+            const isSel = rec.id === activeId;
+            const cm = rec.claim_match;
+            const stCls = cm?.status === 'match' ? 'fp-ok'
+              : (cm?.status === 'cross_vendor_sub' ? 'fp-bad' : (cm?.status === 'tier_downgrade' ? 'fp-warn' : ''));
+            const top1 = rec.top_results?.[0];
+            const probStr = top1?.probability != null ? ` ${(top1.probability * 100).toFixed(0)}%` : '';
+            const badgeTxt = top1 ? `#1 ${top1.display_name}${probStr}` : (rec.prediction_name || '--');
+            const mLbl = rec.probed_model_label || cm?.claimed_label || (rec.source === 'manual' ? (isZh ? '手动粘贴' : 'Manual') : 'Session');
+            const srcIcon = rec.source === 'auto_probe' || rec.auto_probed ? '🚀' : (rec.source === 'manual' ? '📝' : '📡');
+            const costStr = rec.telemetry?.cost_usd > 0 ? fmtUsd(rec.telemetry.cost_usd) : '';
+            return `
+              <div class="lmd-hist-row num${isSel ? ' active-hist' : ''}" data-lmd-hist-id="${esc(rec.id)}">
+                <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                  <span class="dim">${esc(fmtFullTime(rec.tested_at))}</span>
+                  <span> · ${srcIcon} <strong>${esc(mLbl)}</strong></span>
+                  <span class="dim"> (${rec.used_outputs || 1}/3)</span>
+                </div>
+                <div style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
+                  <span class="fp-tag ${stCls}">${esc(badgeTxt)}</span>
+                  ${costStr ? `<span class="dim" style="font-size:10.5px">${esc(costStr)}</span>` : ''}
+                  <button data-lmd-del-id="${esc(rec.id)}" title="${esc(isZh ? '删除此条记录' : 'Delete record')}" style="padding:0 5px;font-size:11px;line-height:1.3">×</button>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>` : '';
 
     const estCostLine = isZh
       ? `💰 预计消耗（后台新建空白隐藏探针并自动归档，不携带当前长对话上下文，省 95%+ 输入费）：单题约 ~${fmtTok(estIn1)} 输入 + ~${fmtTok(estOut1)} 输出 Token（约 ${fmtUsd(estUsd1)}）；3 题并发约 ~${fmtTok(estIn1 * 3)} 输入 + ~${fmtTok(estOut1 * 3)} 输出（约 ${fmtUsd(estUsd1 * 3)}，解锁百分比置信度）。`
@@ -2464,6 +2588,7 @@
               </div>
             </div>` : ''}
           ${resultHtml}
+          ${histHtml}
         </div>
       </section>`;
   }
@@ -3413,6 +3538,7 @@
       lang, activeTab, fpFilter, showUpdateBar, checkingUpdate, updateState,
       lmdDrawerOpen, lmdScoring, lmdCopiedIdx, lmdChallengesLen: lmdChallenges.length, manualLmdResult, openDiagIds,
       lmdSelectedModel, lmdAutoProbing, lmdModelsLen: lmdProbeModels ? lmdProbeModels.length : 0,
+      selectedLmdId, lmdHistIds: lmdHistory.map((r) => r.id).join(','),
       accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
       selectedAccount, claimingUnassigned, accountsSummary,
       historyRange, historySearch, historySourceFilter, convSort, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
@@ -3446,13 +3572,14 @@
         const next = el.getAttribute('data-tab');
         if (next === activeTab) return;
         activeTab = next;
+        try { sessionStorage.setItem(TAB_RESTORE_KEY, activeTab); } catch { /* ignore */ }
         pricingStatus = '';
         editingQuotaId = null;
         renderAll(true);
         if (activeTab === 'history' || activeTab === 'conversations') fetchHistory();
         if (activeTab === 'pricing') fetchPricing();
         if (activeTab === 'session') fetchSession();
-        if (activeTab === 'fingerprint') { fetchSession(); fetchQuota(false); fetchLmdModels(); }
+        if (activeTab === 'fingerprint') { fetchSession(); fetchQuota(false); fetchLmdModels(); fetchLmdHistory(); }
         if (activeTab === 'quota') fetchQuota(false);
       });
     });
@@ -3741,7 +3868,11 @@
         if (data.error) {
           manualLmdResult = { error: data.error, message: data.message || data.error };
         } else {
-          manualLmdResult = data;
+          const rec = { ...data, id: data.id || `probe:${Math.floor(Date.now() / 1000)}`, tested_at: data.tested_at || Math.floor(Date.now() / 1000) };
+          manualLmdResult = rec;
+          selectedLmdId = rec.id;
+          lmdHistory = mergeLmdRecords(Array.isArray(data.history) ? data.history : [rec], lmdHistory);
+          writeLocalLmdHistory(lmdHistory);
           fetchQuota(false);
         }
       } catch (err) {
@@ -3893,7 +4024,11 @@
           if (data.error && data.error !== 'empty') {
             manualLmdResult = { error: data.error, message: data.message || data.error };
           } else {
-            manualLmdResult = data;
+            const rec = { ...data, id: data.id || `manual:${Math.floor(Date.now() / 1000)}`, tested_at: data.tested_at || Math.floor(Date.now() / 1000), source: 'manual' };
+            manualLmdResult = rec;
+            selectedLmdId = rec.id;
+            lmdHistory = mergeLmdRecords(Array.isArray(data.history) ? data.history : [rec], lmdHistory);
+            writeLocalLmdHistory(lmdHistory);
           }
         } catch (err) {
           manualLmdResult = { error: 'failed', message: err.message || 'Score failed' };
@@ -3901,6 +4036,47 @@
           lmdScoring = false;
           renderAll(true);
         }
+      });
+    }
+
+    main.querySelectorAll('[data-lmd-hist-id]').forEach((row) => {
+      row.addEventListener('click', () => {
+        const id = row.getAttribute('data-lmd-hist-id') || '';
+        selectedLmdId = id;
+        manualLmdResult = lmdHistory.find((r) => r.id === id) || null;
+        renderAll(true);
+      });
+    });
+
+    main.querySelectorAll('[data-lmd-del-id]').forEach((btn) => {
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const id = btn.getAttribute('data-lmd-del-id') || '';
+        if (!id) return;
+        lmdHistory = lmdHistory.filter((r) => r.id !== id);
+        if (selectedLmdId === id) {
+          selectedLmdId = lmdHistory[0]?.id || '';
+          manualLmdResult = lmdHistory[0] || null;
+        }
+        writeLocalLmdHistory(lmdHistory);
+        renderAll(true);
+        try {
+          await doFetch(`/api/lmd/history/delete?id=${encodeURIComponent(id)}`);
+        } catch { /* ignore */ }
+      });
+    });
+
+    const clearAllHistBtn = document.getElementById('lmd-clear-all-hist');
+    if (clearAllHistBtn) {
+      clearAllHistBtn.addEventListener('click', async () => {
+        lmdHistory = [];
+        selectedLmdId = '';
+        manualLmdResult = null;
+        writeLocalLmdHistory([]);
+        renderAll(true);
+        try {
+          await doFetch('/api/lmd/history/delete?id=all');
+        } catch { /* ignore */ }
       });
     }
 
@@ -4239,6 +4415,21 @@
 
   // --- Data fetching ---------------------------------------------------------
 
+  async function fetchLmdHistory() {
+    if (lmdHistoryLoaded) return;
+    try {
+      const res = await doFetch('/api/lmd/history');
+      if (!res.ok) return;
+      const data = await res.json();
+      lmdHistoryLoaded = true;
+      if (Array.isArray(data?.records)) {
+        lmdHistory = mergeLmdRecords(data.records, lmdHistory);
+        writeLocalLmdHistory(lmdHistory);
+        renderAll(true);
+      }
+    } catch { /* ignore */ }
+  }
+
   async function fetchLmdModels() {
     if (lmdProbeModels) return;
     try {
@@ -4332,8 +4523,10 @@
       && data.disk_version
       && data.disk_version !== loadedUiVersion
       && !editingQuotaId
+      && !lmdAutoProbing
       && activeTab !== 'pricing'
     ) {
+      try { sessionStorage.setItem(TAB_RESTORE_KEY, activeTab); } catch { /* ignore */ }
       location.reload();
       return;
     }
@@ -4368,7 +4561,7 @@
         await Promise.all(tasks);
         renderAll();
       } else if (activeTab === 'fingerprint') {
-        const tasks = [fetchSession()];
+        const tasks = [fetchSession(), fetchLmdModels(), fetchLmdHistory()];
         if (!quotaData || quotaPollCounter % 5 === 0) tasks.push(fetchQuota(false));
         quotaPollCounter += 1;
         await Promise.all(tasks);
