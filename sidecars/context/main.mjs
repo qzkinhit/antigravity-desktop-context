@@ -1756,6 +1756,7 @@ function estimateProbeCostPerTurn(modelId) {
   const usd = (estIn * inRate + estOut * outRate) / 1_000_000;
   return {
     is_low: isLow,
+    is_recommended: /\bhigh\b/.test(m) && !/\bxhigh\b/.test(m),
     est_in_tokens: estIn,
     est_out_tokens: estOut,
     est_usd: Number(usd.toFixed(4)),
@@ -1765,15 +1766,15 @@ function estimateProbeCostPerTurn(modelId) {
 async function listProbeModels() {
   await refreshCatalog();
   const fallback = [
-    ['gemini-4-carbon-low', 'Gemini 4 Carbon (Low)'],
-    ['gemini-4-neon-low', 'Gemini 4 Neon (Low)'],
-    ['claude-opus-5-5-low', 'Claude Opus 5.5 (Low)'],
-    ['claude-sonnet-5-5-low', 'Claude Sonnet 5.5 (Low)'],
     ['gemini-4-carbon-high', 'Gemini 4 Carbon (High)'],
     ['gemini-4-neon-high', 'Gemini 4 Neon (High)'],
     ['claude-opus-5-5-high', 'Claude Opus 5.5 (High)'],
     ['claude-sonnet-5-5-high', 'Claude Sonnet 5.5 (High)'],
-    ['gemini-4-hydrogen-low', 'Gemini 4 Hydrogen (Low)'],
+    ['gemini-4-carbon-low', 'Gemini 4 Carbon (Low)'],
+    ['gemini-4-neon-low', 'Gemini 4 Neon (Low)'],
+    ['claude-opus-5-5-low', 'Claude Opus 5.5 (Low)'],
+    ['claude-sonnet-5-5-low', 'Claude Sonnet 5.5 (Low)'],
+    ['gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)'],
   ];
   let entries = [];
   if (existsSync(CATALOG_PATH)) {
@@ -1801,7 +1802,10 @@ async function listProbeModels() {
 
   const rankModel = (id) => {
     const s = id.toLowerCase();
-    const effortScore = /\blow\b/.test(s) ? 0 : (/\bmedium\b/.test(s) ? 10 : (/\bhigh\b/.test(s) ? 20 : 30));
+    // `lm-detector` enrolled Gemini 4 / Claude with upstream `--effort default` (= High).
+    // Ranking `High` first matches the reference bank AND verifies thought_signature + thinking depth!
+    const effortScore = (/\bhigh\b/.test(s) && !/\bxhigh\b/.test(s)) ? 0
+      : (/\bmedium\b/.test(s) ? 10 : (/\blow\b/.test(s) ? 20 : 30));
     let famScore = 8;
     if (s.includes('carbon')) famScore = 1;
     else if (s.includes('neon')) famScore = 2;

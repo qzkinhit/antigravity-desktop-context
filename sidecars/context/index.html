@@ -1554,18 +1554,18 @@
   let manualLmdResult = null;
   let openDiagIds = {};
   let lmdProbeModels = null;
-  let lmdSelectedModel = 'gemini-4-carbon-low';
+  let lmdSelectedModel = 'gemini-4-carbon-high';
   let lmdAutoProbing = 0;
 
   const DEFAULT_PROBE_MODELS = [
-    { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0228 },
-    { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0126 },
-    { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0228 },
-    { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0171 },
-    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', is_low: false, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
-    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', is_low: false, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.034 },
-    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', is_low: false, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
-    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0032 },
+    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.034 },
+    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
+    { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0438 },
+    { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)', is_low: true, is_recommended: false, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0228 },
+    { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)', is_low: true, is_recommended: false, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0126 },
+    { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', is_low: true, is_recommended: false, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0228 },
+    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', is_low: false, is_recommended: false, est_in_tokens: 2600, est_out_tokens: 1800, est_usd: 0.0067 },
   ];
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2397,8 +2397,8 @@
       ? `💰 预计消耗（后台新建空白隐藏探针并自动归档，不携带当前长对话上下文，省 95%+ 输入费）：单题约 ~${fmtTok(estIn1)} 输入 + ~${fmtTok(estOut1)} 输出 Token（约 ${fmtUsd(estUsd1)}）；3 题并发约 ~${fmtTok(estIn1 * 3)} 输入 + ~${fmtTok(estOut1 * 3)} 输出（约 ${fmtUsd(estUsd1 * 3)}，解锁百分比置信度）。`
       : `💰 Est. cost (runs in a clean auto-archived probe without your chat history): 1-prompt ~${fmtTok(estIn1)} in + ~${fmtTok(estOut1)} out (~${fmtUsd(estUsd1)}); 3-prompt suite ~${fmtUsd(estUsd1 * 3)} (unlocks Softmax %).`;
     const orchProbeNote = isZh
-      ? '🧭 注：Orchestrator 编排模式本身就是「旗舰做计划 + 氢做执行」的混合预设，无需测掺氢；测模型底座直接选上方 Carbon / Neon / Opus 直连档位即可（推荐选 Low 档最省额度）。'
-      : '🧭 Note: Orchestrator intentionally delegates execution to Hydrogen by design; pick a direct Carbon / Neon / Opus model above (Low effort recommended to save tokens).';
+      ? '🧭 选档建议：lm-detector 官方底库是用默认高思考（High）采集的——平时干活用哪档就选哪档（推荐选 High，既与参考库同参避免偏移误判，又能顺带验出原厂思考签名与思考深度；Low 仅适合省流快测「Claude 有没有被中转偷换成 DeepSeek」这类跨厂换壳）。'
+      : '🧭 Tip: lm-detector enrolled models at default (High) effort — pick High (recommended) to match reference distribution AND verify cryptographic thought_signature; use Low only for quick cross-vendor relay checks (e.g. Claude vs DeepSeek).';
 
     return `
       <section>
@@ -2412,7 +2412,12 @@
             <div class="lmd-howto-title">${esc(isZh ? '🚀 方式一：选模型一键自动发送盲测（免复制粘贴）' : '🚀 Mode 1: One-Click Auto-Send Blind Test')}</div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:5px 0">
               <select id="lmd-probe-model" style="font-size:11.5px;padding:3px 7px;max-width:100%" ${lmdAutoProbing ? 'disabled' : ''}>
-                ${probeModels.map((m) => `<option value="${esc(m.id)}"${m.id === lmdSelectedModel ? ' selected' : ''}>${esc(m.label)}${m.is_low ? (isZh ? ' · 省流推荐' : ' · Fast/Cheap') : ''}</option>`).join('')}
+                ${probeModels.map((m) => {
+                  const tag = m.is_recommended
+                    ? (isZh ? ' · 对齐底库推荐' : ' · Recommended')
+                    : (m.is_low ? (isZh ? ' · 省流仅测跨厂' : ' · Cross-vendor only') : '');
+                  return `<option value="${esc(m.id)}"${m.id === lmdSelectedModel ? ' selected' : ''}>${esc(m.label)}${esc(tag)}</option>`;
+                }).join('')}
               </select>
               <button id="lmd-auto-1" class="pill active-pill num" ${lmdAutoProbing ? 'disabled' : ''}>
                 ${esc(lmdAutoProbing === 1
