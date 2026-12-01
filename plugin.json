@@ -2,7 +2,7 @@
   "name": "desktop-context",
   "displayName": "Context Usage",
   "description": "Live 512K context window breakdown, USD cost & cache hit analytics, 5h/1w Gemini & Claude quota estimator, and dual-mode multi-account tracking.",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/qzkinhit/antigravity-desktop-context",
   "homepage": "https://github.com/qzkinhit/antigravity-desktop-context"

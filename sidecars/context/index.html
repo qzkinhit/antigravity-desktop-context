@@ -1615,6 +1615,8 @@
   let lmdProbeModels = null;
   let lmdSelectedModel = 'gemini-4-carbon-high';
   let lmdAutoProbing = 0;
+  let lmdProbeJob = null;
+  let lmdProbePollTimer = null;
   let lmdHistory = readLocalLmdHistory();
   let selectedLmdId = '';
   let lmdHistoryLoaded = false;
@@ -1623,14 +1625,16 @@
   let openLmdHistIds = {};
 
   const DEFAULT_PROBE_MODELS = [
-    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
-    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.034 },
-    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
-    { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0438 },
-    { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)', is_low: true, is_recommended: false, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0228 },
-    { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)', is_low: true, is_recommended: false, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0126 },
-    { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', is_low: true, is_recommended: false, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0228 },
-    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', is_low: false, is_recommended: false, est_in_tokens: 2600, est_out_tokens: 1800, est_usd: 0.0067 },
+    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', is_low: false, is_medium: false, is_high: true, is_recommended: true, est_in_tokens: 12500, est_out_tokens: 9200, est_sec: 75, est_usd: 0.234 },
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', is_low: false, is_medium: false, is_high: true, is_recommended: true, est_in_tokens: 12500, est_out_tokens: 9200, est_sec: 65, est_usd: 0.1354 },
+    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', is_low: false, is_medium: false, is_high: true, is_recommended: true, est_in_tokens: 12500, est_out_tokens: 9200, est_sec: 70, est_usd: 0.234 },
+    { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)', is_low: false, is_medium: false, is_high: true, is_recommended: true, est_in_tokens: 12500, est_out_tokens: 9200, est_sec: 55, est_usd: 0.1755 },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)', is_low: false, is_medium: true, is_high: false, is_recommended: true, est_in_tokens: 12500, est_out_tokens: 3000, est_sec: 25, est_usd: 0.11 },
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', is_low: false, is_medium: true, is_high: false, is_recommended: true, est_in_tokens: 12500, est_out_tokens: 3000, est_sec: 22, est_usd: 0.061 },
+    { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)', is_low: true, is_medium: false, is_high: false, is_recommended: false, est_in_tokens: 12500, est_out_tokens: 1100, est_sec: 12, est_usd: 0.072 },
+    { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)', is_low: true, is_medium: false, is_high: false, is_recommended: false, est_in_tokens: 12500, est_out_tokens: 1100, est_sec: 10, est_usd: 0.0382 },
+    { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', is_low: true, is_medium: false, is_high: false, is_recommended: false, est_in_tokens: 12500, est_out_tokens: 1100, est_sec: 12, est_usd: 0.072 },
+    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', is_low: false, is_medium: false, is_high: true, is_recommended: false, est_in_tokens: 12500, est_out_tokens: 3000, est_sec: 15, est_usd: 0.0153 },
   ];
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2367,11 +2371,12 @@
       const idTxt = (tel.response_models && tel.response_models.length) ? ` · ${isZh ? '回传' : 'ID'} ${tel.response_models.join('/')}` : '';
       const sigTxt = tel.sig_verified_calls > 0 ? (isZh ? ' · 原生签名✓' : ' · Sig✓') : '';
       const spdTxt = tel.avg_decode_tok_per_sec > 0 ? ` · ${t.fpDecodeInline(Math.round(tel.avg_decode_tok_per_sec))}` : '';
+      const failTxt = tel.failed_calls > 0 ? (isZh ? ` · 容错跳过限流 ${tel.failed_calls} 题` : ` · ${tel.failed_calls} skipped`) : '';
       telHtml = `
         <div class="diag-formula num" style="margin-top:6px">
           ${esc(isZh
-            ? `📊 实际消耗：输入 ${fmtTok(tel.input_tokens)} · 输出 ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` (含思考 ${fmtTok(tel.thinking_tokens)})` : ''} · 实花费 ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}`
-            : `📊 Actual spend: in ${fmtTok(tel.input_tokens)} · out ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` (think ${fmtTok(tel.thinking_tokens)})` : ''} · ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}`)}
+            ? `📊 实际消耗：输入 ${fmtTok(tel.input_tokens)} · 输出 ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` + 思考 ${fmtTok(tel.thinking_tokens)}` : ''} · 实花费 ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}${failTxt}`
+            : `📊 Actual spend: in ${fmtTok(tel.input_tokens)} · out ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` + think ${fmtTok(tel.thinking_tokens)}` : ''} · ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}${failTxt}`)}
         </div>`;
     }
 
@@ -2448,9 +2453,10 @@
     if (curProbeModel && curProbeModel.id !== lmdSelectedModel) {
       lmdSelectedModel = curProbeModel.id;
     }
-    const estIn1 = curProbeModel ? curProbeModel.est_in_tokens : 2600;
-    const estOut1 = curProbeModel ? curProbeModel.est_out_tokens : 620;
-    const estUsd1 = curProbeModel ? curProbeModel.est_usd : 0.02;
+    const estIn1 = curProbeModel ? curProbeModel.est_in_tokens : 12500;
+    const estOut1 = curProbeModel ? curProbeModel.est_out_tokens : 3000;
+    const estSec1 = curProbeModel ? (curProbeModel.est_sec || 30) : 30;
+    const estUsd1 = curProbeModel ? curProbeModel.est_usd : 0.11;
 
     const claimOptions = [
       ['', t.lmdClaimAuto],
@@ -2541,11 +2547,21 @@
       </div>`
 
     const estCostLine = isZh
-      ? `💰 预计消耗（后台新建空白隐藏探针并自动归档，不携带当前长对话上下文，省 95%+ 输入费）：单题约 ~${fmtTok(estIn1)} 输入 + ~${fmtTok(estOut1)} 输出 Token（约 ${fmtUsd(estUsd1)}）；3 题并发约 ~${fmtTok(estIn1 * 3)} 输入 + ~${fmtTok(estOut1 * 3)} 输出（约 ${fmtUsd(estUsd1 * 3)}，解锁百分比置信度）。`
-      : `💰 Est. cost (runs in a clean auto-archived probe without your chat history): 1-prompt ~${fmtTok(estIn1)} in + ~${fmtTok(estOut1)} out (~${fmtUsd(estUsd1)}); 3-prompt suite ~${fmtUsd(estUsd1 * 3)} (unlocks Softmax %).`;
+      ? `💰 实测消耗预估（新建空白隐藏探针并自动归档，不带当前对话历史，但含系统提示词 ~${fmtTok(estIn1)} 输入）：单题约 ~${fmtTok(estOut1)} 输出+思考（约 ${fmtUsd(estUsd1)}，耗时 ~${estSec1}s）；3 题并发约 ${fmtUsd(estUsd1 * 3)}（解锁百分比置信度）。`
+      : `💰 Est. cost (clean auto-archived probe, ~${fmtTok(estIn1)} sys-prompt in): 1-prompt ~${fmtTok(estOut1)} out+think (~${fmtUsd(estUsd1)}, ~${estSec1}s); 3-prompt suite ~${fmtUsd(estUsd1 * 3)} (unlocks Softmax %).`;
     const orchProbeNote = isZh
-      ? '🧭 选档建议：lm-detector 官方底库是用默认高思考（High）采集的——平时干活用哪档就选哪档（推荐选 High，既与参考库同参避免偏移误判，又能顺带验出原厂思考签名与思考深度；Low 仅适合省流快测「Claude 有没有被中转偷换成 DeepSeek」这类跨厂换壳）。'
-      : '🧭 Tip: lm-detector enrolled models at default (High) effort — pick High (recommended) to match reference distribution AND verify cryptographic thought_signature; use Low only for quick cross-vendor relay checks (e.g. Claude vs DeepSeek).';
+      ? '🧭 选档建议：High 档完全对齐 lm-detector 底库但单题深度思考约 ~9k tok（需 60~100s，约 $0.23/题）；Medium 档兼顾准度与速度（~25s，约 $0.11/题）；Low 档最快最省（~10s，约 $0.07/题）。支持后台异步采样，测完自动落盘到下方历史记录。'
+      : '🧭 Tip: High matches reference bank (~9k think tok, ~60–100s); Medium balances accuracy & speed (~25s); Low is fastest (~10s). Runs asynchronously in background and auto-saves to history.';
+    const isRunning = Boolean(lmdAutoProbing || lmdProbeJob?.running);
+    const jobDone = Number(lmdProbeJob?.completed || 0);
+    const jobTot = Number(lmdProbeJob?.total || lmdAutoProbing || 1);
+    const jobElapsed = lmdProbeJob?.startedAt ? Math.max(0, Math.floor(Date.now() / 1000) - lmdProbeJob.startedAt) : 0;
+    const runningBanner = isRunning ? `
+      <div class="diag-formula num" style="margin:6px 0 4px;border-left:3px solid var(--c-agent)">
+        ${esc(isZh
+          ? `⏳ 后台异步采样中（${lmdProbeJob?.modelLabel || curProbeModel?.label || ''}）：已完成 ${jobDone}/${jobTot} 题 · 已耗时 ${jobElapsed}s（关闭面板也不会中断，完成后自动展开并存入历史记录）`
+          : `⏳ Background probing (${lmdProbeJob?.modelLabel || curProbeModel?.label || ''}): ${jobDone}/${jobTot} done · ${jobElapsed}s elapsed (auto-saves on completion)`)}
+      </div>` : '';
 
     return `
       <section>
@@ -2558,25 +2574,28 @@
           <div class="lmd-howto">
             <div class="lmd-howto-title">${esc(isZh ? '🚀 方式一：选模型一键自动发送盲测（免复制粘贴）' : '🚀 Mode 1: One-Click Auto-Send Blind Test')}</div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:5px 0">
-              <select id="lmd-probe-model" style="font-size:11.5px;padding:3px 7px;max-width:100%" ${lmdAutoProbing ? 'disabled' : ''}>
+              <select id="lmd-probe-model" style="font-size:11.5px;padding:3px 7px;max-width:100%" ${isRunning ? 'disabled' : ''}>
                 ${probeModels.map((m) => {
-                  const tag = m.is_recommended
-                    ? (isZh ? ' · 对齐底库推荐' : ' · Recommended')
-                    : (m.is_low ? (isZh ? ' · 省流仅测跨厂' : ' · Cross-vendor only') : '');
+                  const tag = m.is_medium
+                    ? (isZh ? ' · 均衡快准 (~25s)' : ' · Balanced (~25s)')
+                    : (m.is_high && m.is_recommended
+                      ? (isZh ? ' · 对齐底库 (~60-100s)' : ' · Ref-Matched (~60-100s)')
+                      : (m.is_low ? (isZh ? ' · 省流快测 (~10s)' : ' · Fast (~10s)') : ''));
                   return `<option value="${esc(m.id)}"${m.id === lmdSelectedModel ? ' selected' : ''}>${esc(m.label)}${esc(tag)}</option>`;
                 }).join('')}
               </select>
-              <button id="lmd-auto-1" class="pill active-pill num" ${lmdAutoProbing ? 'disabled' : ''}>
-                ${esc(lmdAutoProbing === 1
-                  ? (isZh ? '⏳ 正在自动采样 (约6~15s)…' : '⏳ Probing (~6–15s)…')
+              <button id="lmd-auto-1" class="pill active-pill num" ${isRunning ? 'disabled' : ''}>
+                ${esc(isRunning && jobTot === 1
+                  ? (isZh ? `⏳ 采样中 ${jobDone}/1 (${jobElapsed}s)…` : `⏳ Probing ${jobDone}/1 (${jobElapsed}s)…`)
                   : (isZh ? `🚀 一键发 1 题快速测 (~${fmtUsd(estUsd1)})` : `🚀 Auto-Send 1 (~${fmtUsd(estUsd1)})`))}
               </button>
-              <button id="lmd-auto-3" class="pill num" ${lmdAutoProbing ? 'disabled' : ''}>
-                ${esc(lmdAutoProbing === 3
-                  ? (isZh ? '⏳ 并发 3 题采样中 (约8~20s)…' : '⏳ Probing 3 (~8–20s)…')
+              <button id="lmd-auto-3" class="pill num" ${isRunning ? 'disabled' : ''}>
+                ${esc(isRunning && jobTot > 1
+                  ? (isZh ? `⏳ 后台采样 ${jobDone}/${jobTot} (${jobElapsed}s)…` : `⏳ Probing ${jobDone}/${jobTot} (${jobElapsed}s)…`)
                   : (isZh ? `🎯 一键并发 3 题校准测 (~${fmtUsd(estUsd1 * 3)})` : `🎯 Auto-Send 3 (~${fmtUsd(estUsd1 * 3)})`))}
               </button>
             </div>
+            ${runningBanner}
             <div class="dim num" style="font-size:10.5px">${esc(estCostLine)}</div>
             <div class="dim" style="font-size:10.5px;margin-top:2px">${esc(orchProbeNote)}</div>
           </div>
@@ -3560,7 +3579,7 @@
     const key = JSON.stringify({
       lang, activeTab, fpFilter, showUpdateBar, checkingUpdate, updateState,
       lmdDrawerOpen, lmdScoring, lmdCopiedIdx, lmdChallengesLen: lmdChallenges.length, manualLmdResult, openDiagIds,
-      lmdSelectedModel, lmdAutoProbing, lmdModelsLen: lmdProbeModels ? lmdProbeModels.length : 0,
+      lmdSelectedModel, lmdAutoProbing, lmdProbeJob, lmdModelsLen: lmdProbeModels ? lmdProbeModels.length : 0,
       selectedLmdId, lmdLatestOpen, lmdHistOpen, openLmdHistIds, lmdHistIds: lmdHistory.map((r) => r.id).join(','),
       accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
       selectedAccount, claimingUnassigned, accountsSummary,
@@ -3870,14 +3889,15 @@
     const probeModelSel = document.getElementById('lmd-probe-model');
     if (probeModelSel) {
       probeModelSel.addEventListener('change', () => {
-        lmdSelectedModel = probeModelSel.value || 'gemini-4-carbon-low';
+        lmdSelectedModel = probeModelSel.value || 'gemini-4-carbon-high';
         renderAll(true);
       });
     }
 
     const triggerAutoProbe = async (cnt) => {
-      if (lmdAutoProbing) return;
+      if (lmdAutoProbing || lmdProbeJob?.running) return;
       lmdAutoProbing = cnt;
+      manualLmdResult = null;
       renderAll(true);
       try {
         const qs = new URLSearchParams({
@@ -3885,27 +3905,36 @@
           count: String(cnt),
           lang,
         });
-        const res = await doFetch(`/api/lmd/auto-probe?${qs}`);
+        const res = await doFetch(`/api/lmd/probe/start?${qs}`);
         if (!res.ok) throw new Error('need-restart');
         const data = await res.json();
         if (data.error) {
+          lmdAutoProbing = 0;
+          lmdProbeJob = null;
           manualLmdResult = { error: data.error, message: data.message || data.error };
-        } else {
-          const rec = { ...data, id: data.id || `probe:${Math.floor(Date.now() / 1000)}`, tested_at: data.tested_at || Math.floor(Date.now() / 1000) };
-          manualLmdResult = rec;
-          selectedLmdId = rec.id;
-          lmdLatestOpen = true;
-          lmdHistory = mergeLmdRecords(Array.isArray(data.history) ? data.history : [rec], lmdHistory);
-          writeLocalLmdHistory(lmdHistory);
-          fetchQuota(false);
+          renderAll(true);
+          return;
         }
+        lmdProbeJob = data.job || {
+          running: true,
+          modelId: lmdSelectedModel,
+          total: cnt,
+          completed: 0,
+          startedAt: Math.floor(Date.now() / 1000),
+        };
+        lmdAutoProbing = lmdProbeJob.total || cnt;
+        startLmdProbePolling();
+        renderAll(true);
       } catch (err) {
+        lmdAutoProbing = 0;
+        lmdProbeJob = null;
         const msg = err?.message === 'need-restart'
-          ? (lang === 'zh' ? '请先在右侧面板开关处关闭再开启一次插件，以加载新版自动发题后台' : 'Please toggle plugin off/on once to enable auto-probe backend')
+          ? (lang === 'zh'
+            ? '请先在右侧面板开关处关闭再开启一次插件，以启用新版后台异步盲测引擎（您之前跑完的盲测记录已恢复在下方历史列表中）'
+            : 'Please toggle plugin off/on once to enable the async background probe engine')
           : (err?.message || 'Auto-probe failed');
         manualLmdResult = { error: 'failed', message: msg };
-      } finally {
-        lmdAutoProbing = 0;
+        fetchLmdHistory(true, false);
         renderAll(true);
       }
     };
@@ -4076,14 +4105,17 @@
     if (toggleHistBtn) {
       toggleHistBtn.addEventListener('click', () => {
         lmdHistOpen = !lmdHistOpen;
-        if (lmdHistOpen) fetchLmdHistory(true);
+        if (lmdHistOpen) fetchLmdHistory(true, false);
         renderAll(true);
       });
     }
 
     const refreshLmdHistBtn = document.getElementById('lmd-refresh-hist');
     if (refreshLmdHistBtn) {
-      refreshLmdHistBtn.addEventListener('click', () => fetchLmdHistory(true));
+      refreshLmdHistBtn.addEventListener('click', async () => {
+        await fetchLmdHistory(true, true);
+        showToast(lang === 'zh' ? '✓ 已重新扫描本地数据库并同步盲测历史' : '✓ Rescanned local DBs & synced history');
+      });
     }
 
     main.querySelectorAll('[data-lmd-hist-id]').forEach((row) => {
@@ -4449,13 +4481,70 @@
 
   // --- Data fetching ---------------------------------------------------------
 
-  async function fetchLmdHistory(force = false) {
+  function stopLmdProbePolling() {
+    if (lmdProbePollTimer) {
+      clearInterval(lmdProbePollTimer);
+      lmdProbePollTimer = null;
+    }
+  }
+
+  function startLmdProbePolling() {
+    stopLmdProbePolling();
+    lmdProbePollTimer = setInterval(async () => {
+      try {
+        const res = await doFetch('/api/lmd/probe/status');
+        if (!res.ok) {
+          stopLmdProbePolling();
+          lmdAutoProbing = 0;
+          lmdProbeJob = null;
+          renderAll(true);
+          return;
+        }
+        const st = await res.json();
+        if (st.job?.running) {
+          lmdProbeJob = st.job;
+          lmdAutoProbing = st.job.total || lmdAutoProbing || 1;
+          renderAll(true);
+          return;
+        }
+        stopLmdProbePolling();
+        lmdAutoProbing = 0;
+        lmdProbeJob = null;
+        if (st.result) {
+          manualLmdResult = st.result;
+          selectedLmdId = st.result.id;
+          lmdLatestOpen = true;
+          lmdHistory = mergeLmdRecords(Array.isArray(st.records) ? st.records : [st.result], lmdHistory);
+          writeLocalLmdHistory(lmdHistory);
+          fetchQuota(false);
+          showToast(lang === 'zh' ? '✓ 盲测完成，已自动存入历史记录' : '✓ Probe complete & saved to history');
+        } else if (st.job?.error) {
+          manualLmdResult = { error: 'failed', message: st.job.error };
+        } else if (Array.isArray(st.records) && st.records.length) {
+          lmdHistory = mergeLmdRecords(st.records, lmdHistory);
+          writeLocalLmdHistory(lmdHistory);
+          manualLmdResult = st.records[0];
+          lmdLatestOpen = true;
+        }
+        renderAll(true);
+      } catch {
+        // Keep polling across transient IPC hiccups while probe runs in background
+      }
+    }, 1500);
+  }
+
+  async function fetchLmdHistory(force = false, rescanDb = false) {
     if (!force && lmdHistoryLoaded) return;
     try {
-      const res = await doFetch('/api/lmd/history');
+      const res = await doFetch(rescanDb ? '/api/lmd/history?force=1' : '/api/lmd/history');
       if (!res.ok) return;
       const data = await res.json();
       lmdHistoryLoaded = true;
+      if (data?.job?.running && !lmdProbePollTimer) {
+        lmdProbeJob = data.job;
+        lmdAutoProbing = data.job.total || 1;
+        startLmdProbePolling();
+      }
       if (Array.isArray(data?.records)) {
         lmdHistory = mergeLmdRecords(data.records, lmdHistory);
         writeLocalLmdHistory(lmdHistory);

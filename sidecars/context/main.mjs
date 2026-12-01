@@ -1770,9 +1770,9 @@ function deleteLmdHistoryRecord(idOrAll) {
 
 let backfillPromise = null;
 
-async function ensureLmdHistoryBackfilled() {
+async function ensureLmdHistoryBackfilled(forceScan = false) {
   const store = readLmdHistoryStore();
-  if (store.backfilled) return store.records;
+  if (!forceScan && store.backfilled) return store.records;
   if (backfillPromise) return backfillPromise;
 
   backfillPromise = (async () => {
@@ -1781,31 +1781,38 @@ async function ensureLmdHistoryBackfilled() {
         writeLmdHistoryStore({ ...store, backfilled: true });
         return store.records;
       }
-      const cutoffMs = Date.now() - 7 * 86400 * 1000;
+      const cutoffMs = Date.now() - 14 * 86400 * 1000;
       const candidates = [];
       for (const name of readdirSync(CONVERSATIONS)) {
         if (!name.endsWith('.db')) continue;
         const p = join(CONVERSATIONS, name);
         try {
           const st = statSync(p);
-          // Probe conversations are compact (<350 KB) and recent
-          if (st.mtimeMs >= cutoffMs && st.size > 2048 && st.size <= 400_000) {
-            candidates.push({ id: name.slice(0, -3), path: p, mtimeSec: Math.floor(st.mtimeMs / 1000) });
+          // Antigravity SQLite `.db` files start around 384–590 KB even for 1-turn probes
+          if (st.mtimeMs >= cutoffMs && st.size > 2048 && st.size <= 1_600_000) {
+            const birthSec = st.birthtimeMs > 0 ? Math.floor(st.birthtimeMs / 1000) : 0;
+            candidates.push({
+              id: name.slice(0, -3),
+              path: p,
+              birthSec,
+              mtimeSec: Math.floor(st.mtimeMs / 1000),
+            });
           }
         } catch { /* ignore */ }
       }
-      candidates.sort((a, b) => a.mtimeSec - b.mtimeSec);
+      candidates.sort((a, b) => (a.birthSec || a.mtimeSec) - (b.birthSec || b.mtimeSec));
 
       const { cmd, pre } = await findPython();
       const foundTurns = [];
-      for (const cand of candidates.slice(-24)) {
+      for (const cand of candidates.slice(-45)) {
         try {
           const args = [...pre, USAGE_SCRIPT, '--mode', 'session', '--db', cand.path, ...catalogArgs()];
           if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
-          const parsed = JSON.parse(await run(cmd, args, 10000));
+          const parsed = JSON.parse(await run(cmd, args, 12000));
           if (Array.isArray(parsed.lmd_samples) && parsed.lmd_samples.length > 0) {
             foundTurns.push({
               convId: cand.id,
+              birthSec: cand.birthSec,
               mtimeSec: parsed.updated_at || cand.mtimeSec,
               totalCalls: Number(parsed.summary?.calls || 0),
               samples: parsed.lmd_samples,
@@ -1818,11 +1825,14 @@ async function ensureLmdHistoryBackfilled() {
       }
 
       if (foundTurns.length > 0) {
-        // Group consecutive single-call probe DBs launched within 45s on the same model into 3-prompt suites
+        // Group concurrent single-call probe DBs launched together on the same model into 3-prompt suites
         const groups = [];
         for (const item of foundTurns) {
           const fam = item.fpSum.primary_requested_family || '';
           const prevGrp = groups[groups.length - 1];
+          const sameBurst = (item.birthSec > 0 && prevGrp?.firstBirthSec > 0)
+            ? Math.abs(item.birthSec - prevGrp.firstBirthSec) <= 18
+            : Math.abs(item.mtimeSec - (prevGrp?.lastTs || 0)) <= 120;
           if (
             prevGrp
             && prevGrp.isSingleProbe
@@ -1830,7 +1840,7 @@ async function ensureLmdHistoryBackfilled() {
             && item.samples.length === 1
             && prevGrp.items.length < 3
             && prevGrp.fam === fam
-            && Math.abs(item.mtimeSec - prevGrp.lastTs) <= 60
+            && sameBurst
           ) {
             prevGrp.items.push(item);
             prevGrp.lastTs = Math.max(prevGrp.lastTs, item.mtimeSec);
@@ -1838,16 +1848,24 @@ async function ensureLmdHistoryBackfilled() {
             groups.push({
               isSingleProbe: item.totalCalls === 1 && item.samples.length === 1,
               fam,
+              firstBirthSec: item.birthSec || 0,
               lastTs: item.mtimeSec,
               items: [item],
             });
           }
         }
 
+        const existingIds = new Set(readLmdHistoryStore().records.map((r) => r.id));
         for (const grp of groups) {
           const allSamples = selectSessionSamples(grp.items.flatMap((x) => x.samples));
           if (!allSamples.length) continue;
           const firstIt = grp.items[0];
+          const isAuto = grp.isSingleProbe;
+          const recId = isAuto
+            ? `probe:${grp.items.map((x) => x.convId.slice(0, 8)).join('-')}`
+            : `session:${firstIt.convId}:${allSamples.map((s) => s.step_idx).join('-')}`;
+          if (existingIds.has(recId)) continue;
+
           const claimedFamily = firstIt.fpSum.primary_requested_family || '';
           const claimedLabel = firstIt.firstCall?.display_name || firstIt.fpSum.primary_requested_label || claimedFamily;
           let inTok = 0;
@@ -1872,12 +1890,9 @@ async function ensureLmdHistoryBackfilled() {
             claimedLabel,
             topK: 8,
           });
-          const isAuto = grp.isSingleProbe;
           saveLmdHistoryRecord({
             ...scored,
-            id: isAuto
-              ? `probe:${grp.items.map((x) => x.convId.slice(0, 8)).join('-')}`
-              : `session:${firstIt.convId}:${allSamples.map((s) => s.step_idx).join('-')}`,
+            id: recId,
             tested_at: grp.lastTs,
             source: isAuto ? 'auto_probe' : 'session',
             auto_probed: isAuto,
@@ -1896,6 +1911,7 @@ async function ensureLmdHistoryBackfilled() {
                 : 0,
             },
           });
+          existingIds.add(recId);
         }
       }
 
@@ -1958,9 +1974,12 @@ function convServiceRequest(method, body, timeout = 15000) {
 function estimateProbeCostPerTurn(modelId) {
   const m = String(modelId || '').toLowerCase();
   const isLow = /\blow\b/.test(m);
+  const isMed = /\bmedium\b/.test(m);
   const isHigh = /\b(high|xhigh|max)\b/.test(m);
-  const estIn = 2600;
-  const estOut = isLow ? 620 : (isHigh ? 2400 : 1200);
+  // Real measured Antigravity ephemeral turn: ~12.5k system prompt input + effort-dependent thinking tokens
+  const estIn = 12_500;
+  const estOut = isLow ? 1_100 : (isMed ? 3_000 : (isHigh ? 9_200 : 3_000));
+  const estSec = isLow ? 12 : (isMed ? 25 : (isHigh ? 75 : 25));
   let inRate = 2.0;
   let outRate = 12.0;
   if (m.includes('carbon') || m.includes('opus')) { inRate = 4.0; outRate = 20.0; }
@@ -1969,9 +1988,12 @@ function estimateProbeCostPerTurn(modelId) {
   const usd = (estIn * inRate + estOut * outRate) / 1_000_000;
   return {
     is_low: isLow,
-    is_recommended: /\bhigh\b/.test(m) && !/\bxhigh\b/.test(m),
+    is_medium: isMed,
+    is_high: isHigh,
+    is_recommended: (/\bhigh\b/.test(m) && !/\bxhigh\b/.test(m)) || isMed,
     est_in_tokens: estIn,
     est_out_tokens: estOut,
+    est_sec: estSec,
     est_usd: Number(usd.toFixed(4)),
   };
 }
@@ -1983,6 +2005,10 @@ async function listProbeModels() {
     ['gemini-4-neon-high', 'Gemini 4 Neon (High)'],
     ['claude-opus-5-5-high', 'Claude Opus 5.5 (High)'],
     ['claude-sonnet-5-5-high', 'Claude Sonnet 5.5 (High)'],
+    ['gemini-4-carbon-medium', 'Gemini 4 Carbon (Medium)'],
+    ['gemini-4-neon-medium', 'Gemini 4 Neon (Medium)'],
+    ['claude-opus-5-5-medium', 'Claude Opus 5.5 (Medium)'],
+    ['claude-sonnet-5-5-medium', 'Claude Sonnet 5.5 (Medium)'],
     ['gemini-4-carbon-low', 'Gemini 4 Carbon (Low)'],
     ['gemini-4-neon-low', 'Gemini 4 Neon (Low)'],
     ['claude-opus-5-5-low', 'Claude Opus 5.5 (Low)'],
@@ -2015,8 +2041,7 @@ async function listProbeModels() {
 
   const rankModel = (id) => {
     const s = id.toLowerCase();
-    // `lm-detector` enrolled Gemini 4 / Claude with upstream `--effort default` (= High).
-    // Ranking `High` first matches the reference bank AND verifies thought_signature + thinking depth!
+    // Rank High & Medium ahead of Low (`High` matches lm-detector default effort; `Medium` balances speed & cost)
     const effortScore = (/\bhigh\b/.test(s) && !/\bxhigh\b/.test(s)) ? 0
       : (/\bmedium\b/.test(s) ? 10 : (/\blow\b/.test(s) ? 20 : 30));
     let famScore = 8;
@@ -2039,26 +2064,45 @@ async function listProbeModels() {
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function runSingleProbeTurn(modelId, challenge) {
+function resolveAgyBin() {
+  const candidates = [
+    join(homedir(), '.antigravity', 'bin', 'agy'),
+    '/usr/local/bin/agy',
+    '/opt/homebrew/bin/agy',
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return 'agy';
+}
+
+async function runSingleProbeTurn(modelId, challenge, staggerMs = 0) {
+  if (staggerMs > 0) await sleepMs(staggerMs);
+
   // 1. Primary path: clean ephemeral conversation via LanguageServer ConversationService (auto-archived)
   let convId = '';
+  let lsConnected = false;
   try {
     const created = await convServiceRequest('CreateConversation', {
       title: `[盲测探针] ${modelId}`,
       model: modelId,
       tags: ['desktop-context-probe'],
       prompt: [{ text: challenge.prompt }],
-    }, 15000);
+    }, 20000);
     convId = String(created?.conversation?.id || created?.id || '').trim();
     if (convId && UUID.test(convId)) {
-      const deadline = Date.now() + 105_000;
+      lsConnected = true;
+      // High-thinking models (e.g. Carbon High ~9k thinking tokens) can take 60–130s per turn
+      const deadline = Date.now() + 185_000;
       while (Date.now() < deadline) {
-        await sleepMs(900);
-        const stateResp = await convServiceRequest('GetConversation', { conversationId: convId }, 8000);
-        const runState = String(stateResp?.conversation?.state?.runState || stateResp?.state?.runState || '');
-        if (runState === 'RUN_STATE_IDLE' || runState === 'RUN_STATE_CANCELLING') break;
+        await sleepMs(1000);
+        try {
+          const stateResp = await convServiceRequest('GetConversation', { conversationId: convId }, 8000);
+          const runState = String(stateResp?.conversation?.state?.runState || stateResp?.state?.runState || '');
+          if (runState === 'RUN_STATE_IDLE' || runState === 'RUN_STATE_CANCELLING') break;
+        } catch { /* transient poll hiccup */ }
       }
-      await sleepMs(250);
+      await sleepMs(350);
       const dbPath = join(CONVERSATIONS, `${convId}.db`);
       if (existsSync(dbPath)) {
         const { cmd, pre } = await findPython();
@@ -2068,6 +2112,7 @@ async function runSingleProbeTurn(modelId, challenge) {
         const sample = (parsed.lmd_samples || [])[0];
         if (sample && sample.text) {
           return {
+            convId,
             text: sample.text,
             expected_count: challenge.expected_count,
             summary: parsed.summary || null,
@@ -2075,9 +2120,12 @@ async function runSingleProbeTurn(modelId, challenge) {
           };
         }
       }
+      // Do NOT fall through to `agy` CLI if ConversationService already ran a conversation (avoids double-billing & GUI PATH failure)
+      throw new Error('上游未返回有效数字序列（可能并发触发瞬时限流）');
     }
-  } catch {
-    // Fall through to agy CLI fallback
+  } catch (err) {
+    if (lsConnected) throw err;
+    // Fall through to agy CLI fallback only when LanguageServer ConversationService is unreachable
   } finally {
     if (convId && UUID.test(convId)) {
       convServiceRequest('UpdateConversation', {
@@ -2088,13 +2136,14 @@ async function runSingleProbeTurn(modelId, challenge) {
   }
 
   // 2. Fallback path: `agy -p` non-interactive single prompt
-  const stdout = await run('agy', [
+  const stdout = await run(resolveAgyBin(), [
     '-p', challenge.prompt,
     '--model', modelId,
     '--disable-slash-commands',
-  ], 110_000);
+  ], 150_000);
   const est = estimateProbeCostPerTurn(modelId);
   return {
+    convId: '',
     text: String(stdout || ''),
     expected_count: challenge.expected_count,
     summary: {
@@ -2110,27 +2159,74 @@ async function runSingleProbeTurn(modelId, challenge) {
 }
 
 let activeAutoProbeLock = false;
+let probeJob = {
+  id: '',
+  running: false,
+  modelId: '',
+  modelLabel: '',
+  total: 0,
+  completed: 0,
+  succeeded: 0,
+  failed: 0,
+  startedAt: 0,
+  finishedAt: 0,
+  error: '',
+  resultId: '',
+};
 
-async function runAutoProbe(modelId, count = 1, lang = 'zh') {
-  if (activeAutoProbeLock) {
-    throw new Error(lang === 'zh' ? '已有自动盲测正在运行，请稍候…' : 'A probe is already running, please wait…');
-  }
-  const cleanModel = String(modelId || '').trim();
-  if (!cleanModel || !/^[a-z0-9._-]+$/i.test(cleanModel)) {
-    throw new Error('Invalid model ID');
-  }
-  const n = Math.max(1, Math.min(3, parseInt(count, 10) || 1));
-  const models = await listProbeModels();
-  const matched = models.find((m) => m.id === cleanModel);
-  const displayLabel = matched?.label || cleanModel;
-
+async function executeAutoProbeJob(cleanModel, displayLabel, n, lang) {
+  const jobId = `job:${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   activeAutoProbeLock = true;
+  probeJob = {
+    id: jobId,
+    running: true,
+    modelId: cleanModel,
+    modelLabel: displayLabel,
+    total: n,
+    completed: 0,
+    succeeded: 0,
+    failed: 0,
+    startedAt: Math.floor(Date.now() / 1000),
+    finishedAt: 0,
+    error: '',
+    resultId: '',
+  };
+
   try {
     const challenges = generateChallenges(n, lang === 'en' ? 'en' : 'zh');
-    const [, turnResults] = await Promise.all([
+    const [, settled] = await Promise.all([
       loadDetectorData(DATA_DIR),
-      Promise.all(challenges.map((ch) => runSingleProbeTurn(cleanModel, ch))),
+      Promise.allSettled(
+        challenges.map((ch, idx) =>
+          // Stagger concurrent turns by 650ms to prevent upstream burst rate-limit (status=8)
+          runSingleProbeTurn(cleanModel, ch, idx * 650).then(
+            (val) => {
+              if (probeJob.id === jobId) {
+                probeJob.completed += 1;
+                probeJob.succeeded += 1;
+              }
+              return val;
+            },
+            (err) => {
+              if (probeJob.id === jobId) {
+                probeJob.completed += 1;
+                probeJob.failed += 1;
+              }
+              throw err;
+            },
+          )),
+      ),
     ]);
+
+    const turnResults = settled
+      .filter((s) => s.status === 'fulfilled' && s.value && s.value.text)
+      .map((s) => s.value);
+
+    if (!turnResults.length) {
+      const firstErr = settled.find((s) => s.status === 'rejected')?.reason?.message
+        || (lang === 'zh' ? '盲测探针未返回有效数字样本，请稍后重试' : 'Probe returned no valid integer samples');
+      throw new Error(firstErr);
+    }
 
     let inTok = 0;
     let outTok = 0;
@@ -2163,9 +2259,14 @@ async function runAutoProbe(modelId, count = 1, lang = 'zh') {
     syncAccountLedger(false).catch(() => {});
 
     const nowSec = Math.floor(Date.now() / 1000);
+    const convIds = turnResults.map((t) => t.convId).filter(Boolean);
+    const recId = convIds.length
+      ? `probe:${convIds.map((c) => c.slice(0, 8)).join('-')}`
+      : `probe:${nowSec}-${Math.random().toString(36).slice(2, 6)}`;
+
     const record = {
       ...scored,
-      id: `probe:${nowSec}-${Math.random().toString(36).slice(2, 6)}`,
+      id: recId,
       tested_at: nowSec,
       source: 'auto_probe',
       auto_probed: true,
@@ -2173,6 +2274,8 @@ async function runAutoProbe(modelId, count = 1, lang = 'zh') {
       probed_model_label: displayLabel,
       telemetry: {
         calls: turnResults.length,
+        requested_calls: n,
+        failed_calls: n - turnResults.length,
         input_tokens: inTok,
         output_tokens: outTok,
         thinking_tokens: thinkTok,
@@ -2185,18 +2288,51 @@ async function runAutoProbe(modelId, count = 1, lang = 'zh') {
       },
     };
     const history = saveLmdHistoryRecord(record);
+    if (probeJob.id === jobId) {
+      probeJob.resultId = recId;
+      probeJob.finishedAt = nowSec;
+      probeJob.running = false;
+    }
     return { ...record, history };
+  } catch (err) {
+    if (probeJob.id === jobId) {
+      probeJob.error = err?.message || 'Auto-probe failed';
+      probeJob.finishedAt = Math.floor(Date.now() / 1000);
+      probeJob.running = false;
+    }
+    throw err;
   } finally {
     activeAutoProbeLock = false;
   }
 }
 
-app.api('/api/lmd/history', async () => {
+async function prepareProbeModel(modelId, count = 1) {
+  const cleanModel = String(modelId || '').trim();
+  if (!cleanModel || !/^[a-z0-9._-]+$/i.test(cleanModel)) {
+    throw new Error('Invalid model ID');
+  }
+  const n = Math.max(1, Math.min(3, parseInt(count, 10) || 1));
+  const models = await listProbeModels();
+  const matched = models.find((m) => m.id === cleanModel);
+  const displayLabel = matched?.label || cleanModel;
+  return { cleanModel, displayLabel, n };
+}
+
+async function runAutoProbe(modelId, count = 1, lang = 'zh') {
+  if (activeAutoProbeLock) {
+    throw new Error(lang === 'zh' ? '已有自动盲测正在后台运行，请稍候…' : 'A probe is already running, please wait…');
+  }
+  const { cleanModel, displayLabel, n } = await prepareProbeModel(modelId, count);
+  return executeAutoProbeJob(cleanModel, displayLabel, n, lang);
+}
+
+app.api('/api/lmd/history', async (data) => {
   try {
-    const records = await ensureLmdHistoryBackfilled();
-    return { records, updatedAt: new Date().toISOString() };
+    const force = data?.force === '1' || data?.force === 'true';
+    const records = await ensureLmdHistoryBackfilled(force);
+    return { records, job: probeJob, updatedAt: new Date().toISOString() };
   } catch (err) {
-    return { error: 'failed', message: err.message, records: readLmdHistoryStore().records };
+    return { error: 'failed', message: err.message, records: readLmdHistoryStore().records, job: probeJob };
   }
 }, 'GET');
 
@@ -2215,6 +2351,38 @@ app.api('/api/lmd/models', async () => {
     return { models: await listProbeModels(), updatedAt: new Date().toISOString() };
   } catch (err) {
     return { error: 'failed', message: err.message, models: [] };
+  }
+}, 'GET');
+
+app.api('/api/lmd/probe/start', async (data) => {
+  try {
+    if (activeAutoProbeLock || probeJob.running) {
+      return { started: false, alreadyRunning: true, job: probeJob };
+    }
+    const lang = data.lang === 'en' ? 'en' : 'zh';
+    const { cleanModel, displayLabel, n } = await prepareProbeModel(data.model, data.count);
+    // Launch asynchronously so Antigravity IPC bridge never times out on 60–120s High-thinking probes
+    executeAutoProbeJob(cleanModel, displayLabel, n, lang).catch(() => {});
+    return { started: true, job: probeJob };
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
+app.api('/api/lmd/probe/status', async () => {
+  try {
+    const store = readLmdHistoryStore();
+    const matched = probeJob.resultId
+      ? store.records.find((r) => r.id === probeJob.resultId) || store.records[0] || null
+      : null;
+    return {
+      job: probeJob,
+      result: matched,
+      records: store.records,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    return { error: 'failed', message: err.message, job: probeJob, records: [] };
   }
 }, 'GET');
 
