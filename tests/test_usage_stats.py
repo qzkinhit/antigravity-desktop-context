@@ -456,14 +456,20 @@ class UsageStatsTest(unittest.TestCase):
         res_mix = usage_stats.aggregate_session(mixed_db, self.rules, include_swarm=False)
         fp_mix = res_mix["fingerprint_summary"]
         self.assertEqual(fp_mix["total_calls"], 4)
-        self.assertEqual(fp_mix["diluted_calls"], 2)
-        self.assertEqual(fp_mix["hydrogen_sub_calls"], 2)
-        self.assertAlmostEqual(fp_mix["dilution_rate_pct"], 50.0, places=1)
-        # Recent calls are newest-first: idx 3 (pure), idx 2 (downgraded worker), idx 1 (downgraded Neon->Hydrogen)
+        # Orchestrator worker (#1669) is expected architecture (`orch_worker`), NOT counted as anomalous dilution!
+        self.assertEqual(fp_mix["orch_worker_calls"], 1)
+        self.assertTrue(fp_mix["orch_mode_active"])
+        self.assertEqual(fp_mix["diluted_calls"], 1)
+        self.assertEqual(fp_mix["hydrogen_sub_calls"], 1)
+        self.assertAlmostEqual(fp_mix["dilution_rate_pct"], 25.0, places=1)
+        self.assertEqual(len(fp_mix["route_items"]), 1)
+        # Recent calls are newest-first: idx 3 (pure), idx 2 (orch_worker), idx 1 (downgraded Neon->Hydrogen)
         self.assertEqual(res_mix["recent_calls"][0]["fingerprint"]["status"], "verified")
-        self.assertEqual(res_mix["recent_calls"][1]["fingerprint"]["status"], "downgraded")
-        self.assertTrue(res_mix["recent_calls"][1]["fingerprint"]["is_hydrogen_sub"])
+        self.assertEqual(res_mix["recent_calls"][1]["fingerprint"]["status"], "orch_worker")
+        self.assertFalse(res_mix["recent_calls"][1]["fingerprint"]["is_diluted"])
+        self.assertFalse(res_mix["recent_calls"][1]["fingerprint"]["is_hydrogen_sub"])
         self.assertEqual(res_mix["recent_calls"][2]["fingerprint"]["status"], "downgraded")
+        self.assertTrue(res_mix["recent_calls"][2]["fingerprint"]["is_hydrogen_sub"])
         self.assertEqual(res_mix["recent_calls"][2]["fingerprint"]["requested_family"], "neon")
         self.assertEqual(res_mix["recent_calls"][2]["fingerprint"]["executed_family"], "hydrogen")
 
@@ -583,9 +589,12 @@ class UsageStatsTest(unittest.TestCase):
         res = usage_stats.aggregate_session(bill_db, self.rules, include_swarm=False)
         bd = res["billing_diagnostics"]
         self.assertEqual(bd["cache_bust_calls"], 1)
+        self.assertEqual(len(bd["cache_bust_items"]), 1)
+        self.assertGreater(bd["cache_bust_items"][0]["extra_usd"], 0.10)
         self.assertGreater(bd["cache_bust_extra_usd"], 0.10)
         self.assertEqual(bd["empty_billed_calls"], 1)
         self.assertEqual(bd["rapid_retry_calls"], 1)
+        self.assertEqual(len(bd["empty_retry_items"]), 2)
         self.assertEqual(bd["anomaly_calls"], 3)
 
         # Server quota drain multiplier test:

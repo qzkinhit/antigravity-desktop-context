@@ -1005,11 +1005,29 @@ function readQuotaConfig(scopeKey = 'combined') {
   return store.by_scope[scopeKey] || {};
 }
 
+function unwrapLearnedCap(entry) {
+  if (typeof entry === 'number' && Number.isFinite(entry) && entry > 0) {
+    return { cap_usd: entry, party_size: null };
+  }
+  if (entry && typeof entry === 'object' && Number(entry.cap_usd) > 0) {
+    return {
+      cap_usd: Number(entry.cap_usd),
+      party_size: Number(entry.party_size) > 0 ? Number(entry.party_size) : null,
+    };
+  }
+  return { cap_usd: 0, party_size: null };
+}
+
 function readLearnedCaps(scopeKey = 'combined') {
   const store = readQuotaConfigStore();
   const lc = store.learned_caps || {};
-  if (scopeKey === 'combined') return lc.combined || {};
-  return { ...(lc[scopeKey] || {}) };
+  const raw = scopeKey === 'combined' ? (lc.combined || {}) : (lc[scopeKey] || {});
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const { cap_usd } = unwrapLearnedCap(v);
+    if (cap_usd > 0) out[k] = cap_usd;
+  }
+  return out;
 }
 
 function saveLearnedCaps(scopeKey, wins) {
@@ -1022,14 +1040,18 @@ function saveLearnedCaps(scopeKey, wins) {
     for (const wid of VALID_QUOTA_IDS) {
       const w = wins[wid];
       if (w && w.est_total_usd > 0 && w.spent_usd > 0 && (w.used_pct || 0) >= 8 && w.est_method !== 'learned_cap' && w.est_method !== 'manual_cap') {
-        const prevCap = Number(cur[wid]) || 0;
-        // Guard against overwriting a healthy baseline during a sudden >1.6x server quota-drain bug
-        if (prevCap > 0 && w.est_total_usd < prevCap * 0.62) continue;
-        const nextCap = prevCap > 0
+        const prev = unwrapLearnedCap(cur[wid]);
+        const prevCap = prev.cap_usd;
+        const winParty = Number(w.party_size) || 1;
+        const partyChanged = prev.party_size != null && prev.party_size !== winParty;
+        // Guard against overwriting a healthy baseline during a sudden >1.6x server quota-drain bug,
+        // unless party_size itself changed (e.g. user switched 5h from 2-person to 1-person).
+        if (prevCap > 0 && !partyChanged && w.est_total_usd < prevCap * 0.62) continue;
+        const nextCap = (prevCap > 0 && !partyChanged)
           ? Math.round((prevCap * 0.65 + w.est_total_usd * 0.35) * 10000) / 10000
           : w.est_total_usd;
-        if (Math.abs(prevCap - nextCap) >= 0.05) {
-          cur[wid] = nextCap;
+        if (Math.abs(prevCap - nextCap) >= 0.05 || prev.party_size !== winParty) {
+          cur[wid] = { cap_usd: nextCap, party_size: winParty, updated_at: Math.floor(Date.now() / 1000) };
           dirty = true;
         }
       }
@@ -1040,6 +1062,26 @@ function saveLearnedCaps(scopeKey, wins) {
       writeFileSync(QUOTA_CONFIG_PATH, JSON.stringify(store, null, 2));
     }
   } catch { /* ignore */ }
+}
+
+async function resetLearnedCapForPool(poolOrWid, accountMode = 'combined', requestedAccount = '') {
+  const { live, ledger } = await syncAccountLedger(false);
+  const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+  const { mode, target } = resolveAccountScope(accountMode, requestedAccount, defaultActive, ledger);
+  const scopeKey = mode === 'account' ? target : 'combined';
+  const store = readQuotaConfigStore();
+  if (store.learned_caps && store.learned_caps[scopeKey]) {
+    const p = String(poolOrWid || '').toLowerCase();
+    const wids = p === 'gemini'
+      ? ['gemini-5h', 'gemini-1w']
+      : (p === 'claude' ? ['claude-5h', 'claude-1w'] : [normalizeQuotaWid(p)]);
+    for (const wid of wids) {
+      delete store.learned_caps[scopeKey][wid];
+    }
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(QUOTA_CONFIG_PATH, JSON.stringify(store, null, 2));
+  }
+  return getQuota(false, mode, target);
 }
 
 async function getQuota(forceLive = false, accountMode = 'combined', requestedAccount = '') {
@@ -1451,6 +1493,14 @@ app.api('/api/quota/clear', async (data) => {
   }
 }, 'GET');
 
+app.api('/api/quota/relearn', async (data) => {
+  try {
+    return await resetLearnedCapForPool(data.pool || data.wid || 'gemini', data.accountMode, data.account);
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
 app.api('/api/quota/party', async (data) => {
   try {
     return await saveQuotaConfig({
@@ -1650,6 +1700,291 @@ function checkAndMaybeUpdate({ forceCheck = false, applyNow = false } = {}) {
   updateLock = next.then(() => {}, () => {});
   return next;
 }
+
+// --- one-click auto-send model probe (`ConversationService` + `agy` fallback) --
+
+function convServiceRequest(method, body, timeout = 15000) {
+  const addr = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+  const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  if (!addr || !csrf) return Promise.reject(new Error('no language server address'));
+  const base = new URL(addr.startsWith('http') ? addr : `http://${addr}`);
+  const data = JSON.stringify(body || {});
+  const transport = base.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = transport.request({
+      hostname: base.hostname,
+      port: base.port,
+      path: `/product.v1.ConversationService/${method}`,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': csrf,
+        'x-codeium-csrf-token': csrf,
+        'Content-Length': Buffer.byteLength(data),
+      },
+      timeout,
+      rejectUnauthorized: false,
+    }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          reject(new Error(`${method}: HTTP ${res.statusCode}`));
+          return;
+        }
+        try { resolve(JSON.parse(text)); } catch (e) { reject(e); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error(`${method}: timeout`)));
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+function estimateProbeCostPerTurn(modelId) {
+  const m = String(modelId || '').toLowerCase();
+  const isLow = /\blow\b/.test(m);
+  const isHigh = /\b(high|xhigh|max)\b/.test(m);
+  const estIn = 2600;
+  const estOut = isLow ? 620 : (isHigh ? 2400 : 1200);
+  let inRate = 2.0;
+  let outRate = 12.0;
+  if (m.includes('carbon') || m.includes('opus')) { inRate = 4.0; outRate = 20.0; }
+  else if (m.includes('sonnet')) { inRate = 3.0; outRate = 15.0; }
+  else if (m.includes('hydrogen') || m.includes('flash')) { inRate = 0.5; outRate = 3.0; }
+  const usd = (estIn * inRate + estOut * outRate) / 1_000_000;
+  return {
+    is_low: isLow,
+    est_in_tokens: estIn,
+    est_out_tokens: estOut,
+    est_usd: Number(usd.toFixed(4)),
+  };
+}
+
+async function listProbeModels() {
+  await refreshCatalog();
+  const fallback = [
+    ['gemini-4-carbon-low', 'Gemini 4 Carbon (Low)'],
+    ['gemini-4-neon-low', 'Gemini 4 Neon (Low)'],
+    ['claude-opus-5-5-low', 'Claude Opus 5.5 (Low)'],
+    ['claude-sonnet-5-5-low', 'Claude Sonnet 5.5 (Low)'],
+    ['gemini-4-carbon-high', 'Gemini 4 Carbon (High)'],
+    ['gemini-4-neon-high', 'Gemini 4 Neon (High)'],
+    ['claude-opus-5-5-high', 'Claude Opus 5.5 (High)'],
+    ['claude-sonnet-5-5-high', 'Claude Sonnet 5.5 (High)'],
+    ['gemini-4-hydrogen-low', 'Gemini 4 Hydrogen (Low)'],
+  ];
+  let entries = [];
+  if (existsSync(CATALOG_PATH)) {
+    try {
+      const cat = JSON.parse(readFileSync(CATALOG_PATH, 'utf8'));
+      for (const [id, info] of Object.entries(cat)) {
+        if (id === '__aliases') continue;
+        const lowId = id.toLowerCase();
+        if (
+          lowId.startsWith('tab_')
+          || lowId.includes('image')
+          || lowId.includes('sonar')
+          || lowId.includes('worker')
+          || lowId.includes('orchestrator')
+          || lowId.includes('tiered')
+          || lowId.startsWith('gemini-2.5-flash')
+        ) continue;
+        const disp = String(info?.displayName || '').trim();
+        if (!disp) continue;
+        entries.push([id, disp]);
+      }
+    } catch { /* fallback below */ }
+  }
+  if (!entries.length) entries = fallback;
+
+  const rankModel = (id) => {
+    const s = id.toLowerCase();
+    const effortScore = /\blow\b/.test(s) ? 0 : (/\bmedium\b/.test(s) ? 10 : (/\bhigh\b/.test(s) ? 20 : 30));
+    let famScore = 8;
+    if (s.includes('carbon')) famScore = 1;
+    else if (s.includes('neon')) famScore = 2;
+    else if (s.includes('argon')) famScore = 3;
+    else if (s.includes('opus')) famScore = 4;
+    else if (s.includes('sonnet')) famScore = 5;
+    else if (s.includes('hydrogen')) famScore = 6;
+    return effortScore + famScore;
+  };
+  entries.sort((a, b) => rankModel(a[0]) - rankModel(b[0]) || a[0].localeCompare(b[0]));
+
+  return entries.map(([id, label]) => ({
+    id,
+    label,
+    ...estimateProbeCostPerTurn(id),
+  }));
+}
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function runSingleProbeTurn(modelId, challenge) {
+  // 1. Primary path: clean ephemeral conversation via LanguageServer ConversationService (auto-archived)
+  let convId = '';
+  try {
+    const created = await convServiceRequest('CreateConversation', {
+      title: `[盲测探针] ${modelId}`,
+      model: modelId,
+      tags: ['desktop-context-probe'],
+      prompt: [{ text: challenge.prompt }],
+    }, 15000);
+    convId = String(created?.conversation?.id || created?.id || '').trim();
+    if (convId && UUID.test(convId)) {
+      const deadline = Date.now() + 105_000;
+      while (Date.now() < deadline) {
+        await sleepMs(900);
+        const stateResp = await convServiceRequest('GetConversation', { conversationId: convId }, 8000);
+        const runState = String(stateResp?.conversation?.state?.runState || stateResp?.state?.runState || '');
+        if (runState === 'RUN_STATE_IDLE' || runState === 'RUN_STATE_CANCELLING') break;
+      }
+      await sleepMs(250);
+      const dbPath = join(CONVERSATIONS, `${convId}.db`);
+      if (existsSync(dbPath)) {
+        const { cmd, pre } = await findPython();
+        const args = [...pre, USAGE_SCRIPT, '--mode', 'session', '--db', dbPath, ...catalogArgs()];
+        if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
+        const parsed = JSON.parse(await run(cmd, args, 15000));
+        const sample = (parsed.lmd_samples || [])[0];
+        if (sample && sample.text) {
+          return {
+            text: sample.text,
+            expected_count: challenge.expected_count,
+            summary: parsed.summary || null,
+            call_fp: parsed.recent_calls?.[0]?.fingerprint || null,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall through to agy CLI fallback
+  } finally {
+    if (convId && UUID.test(convId)) {
+      convServiceRequest('UpdateConversation', {
+        conversationId: convId,
+        annotations: { archived: true },
+      }, 6000).catch(() => {});
+    }
+  }
+
+  // 2. Fallback path: `agy -p` non-interactive single prompt
+  const stdout = await run('agy', [
+    '-p', challenge.prompt,
+    '--model', modelId,
+    '--disable-slash-commands',
+  ], 110_000);
+  const est = estimateProbeCostPerTurn(modelId);
+  return {
+    text: String(stdout || ''),
+    expected_count: challenge.expected_count,
+    summary: {
+      input_tokens: est.est_in_tokens,
+      cache_read_tokens: 0,
+      output_tokens: est.est_out_tokens,
+      thinking_tokens: 0,
+      cost_usd: est.est_usd,
+      estimated: true,
+    },
+    call_fp: null,
+  };
+}
+
+let activeAutoProbeLock = false;
+
+async function runAutoProbe(modelId, count = 1, lang = 'zh') {
+  if (activeAutoProbeLock) {
+    throw new Error(lang === 'zh' ? '已有自动盲测正在运行，请稍候…' : 'A probe is already running, please wait…');
+  }
+  const cleanModel = String(modelId || '').trim();
+  if (!cleanModel || !/^[a-z0-9._-]+$/i.test(cleanModel)) {
+    throw new Error('Invalid model ID');
+  }
+  const n = Math.max(1, Math.min(3, parseInt(count, 10) || 1));
+  const models = await listProbeModels();
+  const matched = models.find((m) => m.id === cleanModel);
+  const displayLabel = matched?.label || cleanModel;
+
+  activeAutoProbeLock = true;
+  try {
+    const challenges = generateChallenges(n, lang === 'en' ? 'en' : 'zh');
+    const [, turnResults] = await Promise.all([
+      loadDetectorData(DATA_DIR),
+      Promise.all(challenges.map((ch) => runSingleProbeTurn(cleanModel, ch))),
+    ]);
+
+    let inTok = 0;
+    let outTok = 0;
+    let thinkTok = 0;
+    let costUsd = 0;
+    let sigOk = 0;
+    const respModels = new Set();
+    const decSpeeds = [];
+
+    for (const tr of turnResults) {
+      if (tr.summary) {
+        inTok += Number(tr.summary.total_input_tokens ?? tr.summary.input_tokens ?? 0);
+        outTok += Number(tr.summary.output_tokens || 0);
+        thinkTok += Number(tr.summary.thinking_tokens || 0);
+        costUsd += Number(tr.summary.cost_usd || 0);
+      }
+      if (tr.call_fp) {
+        if (tr.call_fp.response_model) respModels.add(tr.call_fp.response_model);
+        if (tr.call_fp.sig_verified) sigOk += 1;
+        if (tr.call_fp.decode_tok_per_sec > 0) decSpeeds.push(Number(tr.call_fp.decode_tok_per_sec));
+      }
+    }
+
+    const scored = await scoreOutputsWithDetector(turnResults, DATA_DIR, {
+      claimedFamily: cleanModel,
+      claimedLabel: displayLabel,
+      topK: 8,
+    });
+
+    syncAccountLedger(false).catch(() => {});
+
+    return {
+      ...scored,
+      auto_probed: true,
+      probed_model_id: cleanModel,
+      probed_model_label: displayLabel,
+      telemetry: {
+        calls: turnResults.length,
+        input_tokens: inTok,
+        output_tokens: outTok,
+        thinking_tokens: thinkTok,
+        cost_usd: Number(costUsd.toFixed(5)),
+        response_models: [...respModels],
+        sig_verified_calls: sigOk,
+        avg_decode_tok_per_sec: decSpeeds.length
+          ? Number((decSpeeds.reduce((a, b) => a + b, 0) / decSpeeds.length).toFixed(1))
+          : 0,
+      },
+    };
+  } finally {
+    activeAutoProbeLock = false;
+  }
+}
+
+app.api('/api/lmd/models', async () => {
+  try {
+    return { models: await listProbeModels(), updatedAt: new Date().toISOString() };
+  } catch (err) {
+    return { error: 'failed', message: err.message, models: [] };
+  }
+}, 'GET');
+
+app.api('/api/lmd/auto-probe', async (data) => {
+  try {
+    const count = Math.max(1, Math.min(3, parseInt(data.count, 10) || 1));
+    const lang = data.lang === 'en' ? 'en' : 'zh';
+    return await runAutoProbe(data.model, count, lang);
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
 
 app.api('/api/lmd/challenge', async (data) => {
   try {

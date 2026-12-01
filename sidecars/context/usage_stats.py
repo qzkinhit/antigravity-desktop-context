@@ -1458,7 +1458,9 @@ def _is_thinking_expected(req_slug: str, raw_disp: str, fam: str) -> bool:
 
 def _recompute_fp_verdict(fp: dict) -> None:
     reasons: list[str] = fp.get("reasons") or []
-    if any(r in ("hydrogen_sub", "tier_drop") for r in reasons):
+    if fp.get("is_orch_worker"):
+        status = "orch_worker"
+    elif any(r in ("hydrogen_sub", "tier_drop") for r in reasons):
         status = "downgraded"
     elif reasons:
         status = "suspect"
@@ -1472,8 +1474,8 @@ def _recompute_fp_verdict(fp: dict) -> None:
     fp["is_diluted"] = status in ("downgraded", "suspect")
     fp["is_nerfed"] = any(r in ("zero_think", "think_throttled", "hydrogen_speed", "sig_mismatch") for r in reasons)
     fp["is_hydrogen_sub"] = (
-        "hydrogen_sub" in reasons
-        or (status == "downgraded" and fp.get("executed_family") in ("hydrogen", "flash"))
+        status == "downgraded"
+        and ("hydrogen_sub" in reasons or fp.get("executed_family") in ("hydrogen", "flash"))
     )
 
 
@@ -1537,8 +1539,17 @@ def _build_call_fingerprint(
         or (sig_kind == "anthropic" and exec_fam in ("carbon", "neon", "argon", "hydrogen", "flash"))
     )
 
+    is_orch_worker = bool(
+        (is_worker_route or req_is_orch)
+        and exec_fam in ("hydrogen", "flash")
+        and (exec_enum == 1669 or "flash-worker" in exec_slug or route_channel == "bot" or req_is_orch)
+    )
+
     reasons: list[str] = []
-    if req_tier > 0 and exec_tier > 0 and exec_tier < req_tier:
+    if is_orch_worker:
+        # Expected Orchestrator Planner->Hydrogen Worker delegation: NOT counted as dilution/nerf
+        pass
+    elif req_tier > 0 and exec_tier > 0 and exec_tier < req_tier:
         reasons.append("hydrogen_sub" if exec_fam in ("hydrogen", "flash") else "tier_drop")
     else:
         if sig_mismatch:
@@ -1576,6 +1587,7 @@ def _build_call_fingerprint(
         "is_nerfed": False,
         "is_hydrogen": exec_fam == "hydrogen",
         "is_hydrogen_sub": False,
+        "is_orch_worker": is_orch_worker,
         "is_worker_route": bool(is_worker_route or req_is_orch),
         "is_trial": is_trial,
         "resp_verified": resp_verified,
@@ -1623,7 +1635,7 @@ def _apply_session_degradation_context(ordered_fps: list[dict]) -> None:
     # a substantial turn (`out_tokens >= 220`) dropping to `0` thinking is a true zero-think bypass.
     for fp in ordered_fps:
         if (
-            fp.get("status") != "downgraded"
+            fp.get("status") not in ("downgraded", "orch_worker")
             and not fp.get("resp_verified")
             and fp.get("requested_tier", 0) >= 3
             and fp.get("think_expected")
@@ -1649,7 +1661,7 @@ def _apply_session_degradation_context(ordered_fps: list[dict]) -> None:
     # 3. Detect >= 3 consecutive substantial turns with severely throttled thinking.
     streak: list[dict] = []
     for fp in ordered_fps:
-        if fp.get("status") == "downgraded":
+        if fp.get("status") in ("downgraded", "orch_worker"):
             continue
         out_t = int(fp.get("out_tokens") or 0)
         if fp.get("requested_tier", 0) < 3 or not fp.get("think_expected") or out_t < 300:
@@ -1728,8 +1740,7 @@ def extract_db_fingerprints(
                     latest_planner_slug = cand
                     break
 
-        latest_is_orch = "orchestrator" in latest_planner_slug.lower()
-        sticky_orch_slug = latest_planner_slug if latest_is_orch else ""
+        sticky_orch_slug = ""
         sticky_req_slug = ""
         max_covered_step = -1
         all_have_spans = True
@@ -1769,9 +1780,6 @@ def extract_db_fingerprints(
             m20_map = {e.str(1): e.str(2) for e in chat.msgs(20)}
             m20_enum = m20_map.get("model_enum", "")
             m20_slug = _resolve_enum_slug(m20_enum, lookup)
-            if m20_slug and "orchestrator" in m20_slug.lower() and "flash-worker" not in m20_slug.lower():
-                sticky_orch_slug = m20_slug
-
             c19 = chat.str(19)
             c21 = chat.str(21)
             c17 = chat.msg(17)
@@ -1783,6 +1791,11 @@ def extract_db_fingerprints(
                 or "flash-worker" in (m20_slug or "").lower()
                 or "hydrogen (orchestrator)" in (c21 or "").lower()
             )
+            if not turn_planner and not is_worker_turn:
+                if m20_slug and "orchestrator" in m20_slug.lower():
+                    sticky_orch_slug = m20_slug
+                elif m20_slug or c21:
+                    sticky_orch_slug = ""
 
             if turn_planner and not is_worker_turn:
                 req_ident = turn_planner
@@ -1902,8 +1915,11 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
     total = len(fps)
     verified_cnt = 0
     sig_verified_cnt = 0
+    tink_sig_cnt = 0
+    anthropic_sig_cnt = 0
     unverified_cnt = 0
     trial_cnt = 0
+    orch_worker_cnt = 0
     downgraded_cnt = 0
     suspect_cnt = 0
     throttled_cnt = 0
@@ -1917,16 +1933,42 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
     dec_tps_vals: list[float] = []
     req_counts: dict[str, tuple[int, str, int]] = {}
     exec_groups: dict[str, dict] = {}
+    route_items: list[dict] = []
+    think_items: list[dict] = []
+    speed_items: list[dict] = []
+    sig_mismatch_items: list[dict] = []
+    trial_items: list[dict] = []
 
-    for fp in fps:
+    for pos, fp in enumerate(fps):
         st = fp.get("status") or "unverified"
         reasons = fp.get("reasons") or []
+        c_idx = int(fp.get("idx") if fp.get("idx") is not None else pos)
+        c_ts = int(fp.get("timestamp") or 0)
         if st == "verified":
             verified_cnt += 1
+        elif st == "orch_worker":
+            orch_worker_cnt += 1
+            if fp.get("resp_verified"):
+                verified_cnt += 1
         elif st == "trial":
             trial_cnt += 1
+            trial_items.append({
+                "idx": c_idx,
+                "timestamp": c_ts,
+                "requested_label": str(fp.get("requested_label") or ""),
+                "response_model": str(fp.get("response_model") or fp.get("executed_label") or ""),
+            })
         elif st == "downgraded":
             downgraded_cnt += 1
+            route_items.append({
+                "idx": c_idx,
+                "timestamp": c_ts,
+                "requested_label": str(fp.get("requested_label") or ""),
+                "executed_label": str(fp.get("executed_label") or ""),
+                "response_model": str(fp.get("response_model") or ""),
+                "enum_id": int(fp.get("enum_id") or 0),
+                "is_hydrogen_sub": bool(fp.get("is_hydrogen_sub")),
+            })
         elif st == "suspect":
             suspect_cnt += 1
         else:
@@ -1934,12 +1976,42 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
 
         if fp.get("sig_verified"):
             sig_verified_cnt += 1
+            if fp.get("sig_kind") == "tink":
+                tink_sig_cnt += 1
+            elif fp.get("sig_kind") == "anthropic":
+                anthropic_sig_cnt += 1
         if "zero_think" in reasons or "think_throttled" in reasons:
             throttled_cnt += 1
+            think_items.append({
+                "idx": c_idx,
+                "timestamp": c_ts,
+                "requested_label": str(fp.get("requested_label") or ""),
+                "response_model": str(fp.get("response_model") or fp.get("executed_label") or ""),
+                "think_tokens": int(fp.get("think_tokens") or 0),
+                "out_tokens": int(fp.get("out_tokens") or 0),
+                "think_pct": float(fp.get("think_pct") or 0.0),
+                "reason": "zero_think" if "zero_think" in reasons else "think_throttled",
+            })
         if "hydrogen_speed" in reasons:
             speed_anomaly_cnt += 1
+            speed_items.append({
+                "idx": c_idx,
+                "timestamp": c_ts,
+                "requested_label": str(fp.get("requested_label") or ""),
+                "response_model": str(fp.get("response_model") or fp.get("executed_label") or ""),
+                "tok_per_sec": float(fp.get("tok_per_sec") or 0.0),
+                "decode_tok_per_sec": float(fp.get("decode_tok_per_sec") or 0.0),
+                "think_pct": float(fp.get("think_pct") or 0.0),
+            })
         if "sig_mismatch" in reasons:
             sig_mismatch_cnt += 1
+            sig_mismatch_items.append({
+                "idx": c_idx,
+                "timestamp": c_ts,
+                "requested_label": str(fp.get("requested_label") or ""),
+                "response_model": str(fp.get("response_model") or ""),
+                "sig_kind": str(fp.get("sig_kind") or ""),
+            })
 
         if fp.get("is_hydrogen"):
             hydrogen_cnt += 1
@@ -1979,12 +2051,15 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
                 "calls": 0,
                 "diluted_calls": 0,
                 "nerfed_calls": 0,
+                "orch_worker_calls": 0,
                 "is_trial": bool(fp.get("is_trial")),
                 "resp_verified": bool(fp.get("resp_verified")),
                 "_tps": [],
             }
             exec_groups[gkey] = grp
         grp["calls"] += 1
+        if fp.get("is_orch_worker"):
+            grp["orch_worker_calls"] += 1
         if fp.get("is_diluted"):
             grp["diluted_calls"] += 1
         if fp.get("is_nerfed"):
@@ -2015,8 +2090,12 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
         "total_calls": total,
         "verified_calls": verified_cnt,
         "sig_verified_calls": sig_verified_cnt,
+        "tink_sig_calls": tink_sig_cnt,
+        "anthropic_sig_calls": anthropic_sig_cnt,
         "unverified_calls": unverified_cnt,
         "trial_calls": trial_cnt,
+        "orch_worker_calls": orch_worker_cnt,
+        "orch_mode_active": bool(orch_worker_cnt > 0 or any(fp.get("is_worker_route") for fp in fps)),
         "downgraded_calls": downgraded_cnt,
         "suspect_calls": suspect_cnt,
         "throttled_calls": throttled_cnt,
@@ -2035,6 +2114,11 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
         "primary_requested_label": primary_lbl,
         "primary_requested_tier": primary_tier,
         "by_executed": by_executed,
+        "route_items": list(reversed(route_items[-15:])),
+        "think_items": list(reversed(think_items[-15:])),
+        "speed_items": list(reversed(speed_items[-15:])),
+        "sig_mismatch_items": list(reversed(sig_mismatch_items[-15:])),
+        "trial_items": list(reversed(trial_items[-15:])),
     }
 
 
@@ -2050,6 +2134,8 @@ def analyze_session_billing(
     empty_usd = 0.0
     retry_cnt = 0
     flagged_cnt = 0
+    cache_bust_items: list[dict] = []
+    empty_retry_items: list[dict] = []
 
     total_actual_usd = 0.0
     total_ideal_usd = 0.0
@@ -2103,6 +2189,22 @@ def analyze_session_billing(
                 flags.append("cache_bust")
                 cache_bust_cnt += 1
                 cache_bust_extra += extra
+                cache_bust_items.append({
+                    "idx": int(c.get("idx") if c.get("idx") is not None else idx_pos),
+                    "timestamp": ts,
+                    "model": cur_model,
+                    "gap_sec": max(0, ts - prev_ts),
+                    "prev_in_tokens": prev_total_in,
+                    "total_in_tokens": tot_in,
+                    "uncached_in_tokens": in_t,
+                    "cache_read_tokens": cr_t,
+                    "hit_rate": round(hit, 1),
+                    "actual_cost_usd": round(cost, 4),
+                    "ideal_cost_usd": round(max(0.0, cost - extra), 4),
+                    "extra_usd": round(extra, 4),
+                    "input_rate": p_in,
+                    "cache_rate": p_cr,
+                })
 
         # 2. Empty / timed-out response that still billed significant input tokens
         if out_t == 0 and tot_in >= 4_000 and cost > 0:
@@ -2120,6 +2222,18 @@ def analyze_session_billing(
         ):
             flags.append("rapid_retry")
             retry_cnt += 1
+
+        if "empty_billed" in flags or "rapid_retry" in flags:
+            empty_retry_items.append({
+                "idx": int(c.get("idx") if c.get("idx") is not None else idx_pos),
+                "timestamp": ts,
+                "model": cur_model,
+                "flags": [fl for fl in flags if fl in ("empty_billed", "rapid_retry")],
+                "gap_sec": max(0, ts - prev_ts) if idx_pos >= 1 and prev_ts > 0 else 0,
+                "total_in_tokens": tot_in,
+                "output_tokens": out_t,
+                "cost_usd": round(cost, 4),
+            })
 
         c["billing_flags"] = flags
         if flags:
@@ -2146,6 +2260,8 @@ def analyze_session_billing(
         "rapid_retry_calls": retry_cnt,
         "extra_burn_usd": round(cache_bust_extra + empty_usd, 4),
         "cache_miss_mult": max(1.0, cache_mult),
+        "cache_bust_items": list(reversed(cache_bust_items[-15:])),
+        "empty_retry_items": list(reversed(empty_retry_items[-15:])),
     }
 
 
@@ -2161,6 +2277,8 @@ def merge_billing_diagnostics(diags: list[dict]) -> dict:
             "rapid_retry_calls": 0,
             "extra_burn_usd": 0.0,
             "cache_miss_mult": 1.0,
+            "cache_bust_items": [],
+            "empty_retry_items": [],
         }
     tot_calls = sum(int(d.get("total_calls") or 0) for d in diags)
     weighted_mult = 1.0
@@ -2171,6 +2289,13 @@ def merge_billing_diagnostics(diags: list[dict]) -> dict:
         )
     cb_usd = sum(float(d.get("cache_bust_extra_usd") or 0.0) for d in diags)
     em_usd = sum(float(d.get("empty_billed_usd") or 0.0) for d in diags)
+    cb_items: list[dict] = []
+    er_items: list[dict] = []
+    for d in diags:
+        cb_items.extend(d.get("cache_bust_items") or [])
+        er_items.extend(d.get("empty_retry_items") or [])
+    cb_items.sort(key=lambda x: int(x.get("timestamp") or 0), reverse=True)
+    er_items.sort(key=lambda x: int(x.get("timestamp") or 0), reverse=True)
     return {
         "total_calls": tot_calls,
         "anomaly_calls": sum(int(d.get("anomaly_calls") or 0) for d in diags),
@@ -2181,6 +2306,8 @@ def merge_billing_diagnostics(diags: list[dict]) -> dict:
         "rapid_retry_calls": sum(int(d.get("rapid_retry_calls") or 0) for d in diags),
         "extra_burn_usd": round(cb_usd + em_usd, 4),
         "cache_miss_mult": max(1.0, weighted_mult),
+        "cache_bust_items": cb_items[:15],
+        "empty_retry_items": er_items[:15],
     }
 
 
@@ -2254,6 +2381,8 @@ def aggregate_session(
                 think_tok=think_tok,
                 lookup=aliases,
             )
+        call_fp["idx"] = gen_idx
+        call_fp["timestamp"] = ts
         self_fps.append(call_fp)
 
         total_in = in_tok + cr_tok + cw_tok
@@ -2419,6 +2548,8 @@ def aggregate_session(
                             sw_fp["requested_label"] = root_lbl
                             sw_fp["requested_tier"] = root_tier
                             _recompute_fp_verdict(sw_fp)
+                        sw_fp["idx"] = e_idx
+                        sw_fp["timestamp"] = ts
                         swarm_fps.append(sw_fp)
 
                         total_in = in_tok + cr_tok + cw_tok
@@ -3016,9 +3147,15 @@ def aggregate_quota_windows(
             low_confidence = True
 
         # Detect server-side quota over-consumption / multiplier bugs (e.g. 2x-10x drain or uncached quota billing)
-        ref_cap_usd = manual_cap_usd if (manual_cap_usd and manual_cap_usd > 0) else (
-            learned_cap_usd if (learned_cap_usd and learned_cap_usd > 0) else None
-        )
+        if manual_cap_usd and manual_cap_usd > 0:
+            ref_cap_usd = manual_cap_usd
+            ref_cap_source = "manual"
+        elif learned_cap_usd and learned_cap_usd > 0:
+            ref_cap_usd = learned_cap_usd
+            ref_cap_source = "learned"
+        else:
+            ref_cap_usd = None
+            ref_cap_source = "none"
         eff_pct_span = delta_pct if (has_delta and party_size == 1) else (used_pct or 0.0)
         burn_multiplier: float | None = None
         burn_status = "calibrating"
@@ -3085,10 +3222,16 @@ def aggregate_quota_windows(
             "cli_cost_usd": round(cli_cost_usd, 6),
             "est_total_usd": est_total_usd,
             "ref_cap_usd": round(ref_cap_usd, 4) if ref_cap_usd is not None else None,
+            "ref_cap_source": ref_cap_source,
             "observed_cap_usd": round(observed_cap_usd, 4) if observed_cap_usd is not None else None,
             "burn_multiplier": burn_multiplier,
             "burn_status": burn_status,
             "suspect_uncached_billing": suspect_uncached_billing,
+            "uncached_equiv_usd": round(spent_usd + fin["cache_savings_usd"], 4),
+            "has_delta": bool(has_delta),
+            "baseline_pct": round(float(baseline_pct), 2) if baseline_pct is not None else None,
+            "delta_pct": round(delta_pct, 2) if has_delta else None,
+            "post_base_usd": round(post_base_cost, 4) if has_delta else None,
             "manual_cap_usd": round(manual_cap_usd, 4) if manual_cap_usd is not None else None,
             "est_remaining_usd": est_remaining_usd,
             "per_person_remaining_usd": per_person_remaining_usd,

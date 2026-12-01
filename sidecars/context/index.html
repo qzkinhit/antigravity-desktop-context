@@ -654,6 +654,79 @@
     border-radius: 999px;
     background: var(--c-agent);
   }
+  .lmd-howto {
+    margin: 0 0 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 1.5;
+    background: color-mix(in srgb, var(--c-agent) 7%, var(--bg));
+    border: 1px solid color-mix(in srgb, var(--c-agent) 30%, var(--line));
+    color: var(--fg);
+  }
+  .lmd-howto-title {
+    font-weight: 600;
+    color: var(--c-agent);
+    margin-bottom: 2px;
+  }
+  .diag-acc {
+    border-bottom: 1px solid var(--line);
+  }
+  .diag-acc:last-child { border-bottom: none; }
+  .diag-acc-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 2px;
+    cursor: pointer;
+    user-select: none;
+    border-radius: 4px;
+  }
+  .diag-acc-head:hover {
+    background: color-mix(in srgb, var(--fg) 4%, transparent);
+  }
+  .diag-chev {
+    display: inline-block;
+    font-size: 10px;
+    color: var(--dim);
+    margin-left: 3px;
+    transition: transform 0.15s ease;
+  }
+  .diag-chev.open { transform: rotate(180deg); color: var(--fg); }
+  .diag-detail {
+    margin: 2px 0 8px;
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--fg) 3.5%, var(--card));
+    border: 1px solid var(--line);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--fg);
+  }
+  .diag-formula {
+    font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 10.5px;
+    padding: 4px 7px;
+    margin: 4px 0;
+    border-radius: 5px;
+    background: var(--bg);
+    border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+    color: var(--fg);
+  }
+  .diag-win-box {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+  }
+  .diag-sub-item {
+    padding: 4px 0;
+    border-top: 1px dashed color-mix(in srgb, var(--line) 75%, transparent);
+    font-size: 10.5px;
+  }
+  .diag-sub-item:first-child { border-top: none; padding-top: 2px; }
 
   .files li { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 3px 0; }
   .files .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -970,29 +1043,36 @@
       updRestartMsg: (v) => `✨ 已拉取 v${v} · 关闭再开启插件即可切换后台`,
       fpDecodeSub: (d) => `纯解码 ${d} tok/s (剔除思考首字等待)`,
       fpDecodeInline: (d) => `解码 ${d}t/s`,
-      lmdSection: '🎯 lm-detector 78 模型统计指纹盲测',
-      lmdZeroNote: '按需手动触发 · 平时 0 消耗',
-      lmdDesc: '集成开源 Ikaleio/lm-detector 751 维分布算法（覆盖 Neon / Carbon / Argon / Hydrogen、Claude 4.5~5.5、DeepSeek V3.2~V4.1、Qwen / GLM / Kimi / GPT 等 78 款模型）。平时绝不发包；仅当你主动复制盲测题发给模型时（约 ~400 输出 Token/题），自动从会话提取整数分布并核对真身。',
+      fpClickExpandHint: '点击任意项展开算式与明细 ▾',
+      lmdSection: '🎯 模型真身盲测（防中转换壳 / 偷降档）',
+      lmdZeroNote: '不点不耗额度 · 自动读结果',
+      lmdDesc: '大白话说明：怀疑中转站把 Claude 偷换成 DeepSeek/Qwen，或怀疑旗舰被换成小模型？不同模型「凭直觉随手报 300 个数字」时的潜意识习惯截然不同，比对数字分布就能识破真身（内置开源 lm.ikale.io 同款 78 模型指纹库）。',
+      lmdHowTitle: '💡 怎么用（复制题目发出去就行，会自动检测！）',
+      lmdHow1: '① 点下方「🎲 复制 1 道快速盲测」（想看更准的百分比概率，点「🎯 生成 3 道」分 3 次发）；',
+      lmdHow2: '② 切到左边聊天输入框直接粘贴发送，等模型把那串数字回答完（每题约耗 ~400 输出 Token）；',
+      lmdHow3: '③ 不用把数字复制回来！它一答完，本面板会自动读取刚才的回复并在这里弹出真身排名（没立刻出来点右上角 ↻ 即可）。想测别家软件/中转站的回复，点「📝 测外部回复」粘贴即可。',
       lmdBtnQuick1: '🎲 复制 1 道快速盲测',
       lmdBtnSuite3: '🎯 生成 3 道校准盲测组',
-      lmdBtnManual: '📝 粘贴外部回复评分',
-      lmdSuiteHint: '建议分 3 轮依次发送，集齐 3 条自动解锁温度 Softmax 置信度：',
-      lmdCopyNth: (i, n) => `📋 第 ${i} 题 (${n}数)`,
+      lmdBtnManual: '📝 测外部/中转回复',
+      lmdSuiteHint: '请分 3 轮依次粘贴发送（等上一道答完再发下一道），集齐 3 条自动算出百分比置信度：',
+      lmdCopyNth: (i, n) => `📋 复制第 ${i} 题 (${n}数)`,
       lmdCopiedNth: (i) => `✓ 已复制第 ${i} 题`,
-      lmdToast1: '已复制 1 道盲测题！直接粘贴到聊天框发送，回复后自动出 78 模型排名',
-      lmdToastNth: (i) => `已复制第 ${i}/3 道盲测题！发完等模型回复后再发下一道`,
+      lmdToast1: '已复制盲测题！直接去左边聊天框粘贴发送，模型答完这里会自动出结果',
+      lmdToastNth: (i) => `已复制第 ${i}/3 道题！去左边聊天框发送，等答完再复制下一道`,
       lmdClaimLabel: '声称模型核对：',
       lmdClaimAuto: '自动跟随当前会话模型',
-      lmdTaPh1: '回复 ①（必填）：粘贴模型输出的 1..355 整数序列（支持测试任何中转站/外部 API 回复）',
-      lmdTaPh2: '回复 ②（选填）：第 2 条独立采样回复',
-      lmdTaPh3: '回复 ③（选填）：补齐 3 条解锁温度校准概率 (%)',
-      lmdRunBtn: '⚡ 比对 78 模型指纹库',
-      lmdRunning: '计算 751 维特征中…',
+      lmdTaPh1: '回复 ①（必填）：把外部中转站 / Cursor / API 回复的那串 1..355 数字粘贴到这里',
+      lmdTaPh2: '回复 ②（选填）：第 2 次独立提问的数字回复',
+      lmdTaPh3: '回复 ③（选填）：填满 3 条解锁百分比置信度 (%)',
+      lmdRunBtn: '⚡ 立即比对 78 模型真身',
+      lmdRunning: '正在比对指纹库…',
       lmdClearBtn: '清空 / 切回自动',
-      lmdAutoTag: (u) => `📡 已自动捕获本会话盲测 (${u}/3 条)`,
-      lmdManualTag: (u) => `📝 手动粘贴盲测结果 (${u}/3 条)`,
-      lmdSeqMeta: (ac, ss, lbl) => `lag-1 自相关 ${ac} · 近邻步 ${ss}% · ${lbl}`,
-      lmdClaimRowNote: '↳ 声称档位位置',
+      lmdAutoTag: (u) => `📡 已自动识别当前聊天盲测 (${u}/3 题)`,
+      lmdManualTag: (u) => `📝 手动粘贴盲测结果 (${u}/3 题)`,
+      lmdSeqMeta: (ac, ss, lbl) => `序列特征：自相关 ${ac} · 近邻步 ${ss}% · ${lbl}`,
+      lmdClaimRowNote: '↳ 声称档位排名',
+      relearnBtn: '↺ 以当前周期实测值重置历史基线',
+      relearnDoneToast: '已重置历史基线，扣费倍率已按当前周期重新校准！',
       rangeToday: '今天',
       range7d: '近7天',
       range30d: '近30天',
@@ -1316,29 +1396,36 @@
       updRestartMsg: (v) => `✨ Pulled v${v} · Toggle plugin off/on to reload backend`,
       fpDecodeSub: (d) => `Pure decode ${d} tok/s (excl. TTFT)`,
       fpDecodeInline: (d) => `dec ${d}t/s`,
-      lmdSection: '🎯 lm-detector 78-Model Statistical Blind Test',
-      lmdZeroNote: 'On-demand · 0 idle tokens',
-      lmdDesc: 'Powered by open-source Ikaleio/lm-detector 751-D ranker (78 models incl. Neon/Carbon/Argon/Hydrogen, Claude 4.5–5.5, DeepSeek V3.2–V4.1, Qwen/GLM/Kimi/GPT). Zero background requests; copy a challenge into chat (~400 output tokens) for automatic scoring, or paste any external relay reply.',
+      fpClickExpandHint: 'Click any row for formula & details ▾',
+      lmdSection: '🎯 Blind Model Identity Test (Relay / Downgrade Check)',
+      lmdZeroNote: '0 idle tokens · Auto-detects reply',
+      lmdDesc: 'Plain English: Suspect a relay swapped Claude for DeepSeek/Qwen, or silently downgraded a flagship model? Every LLM has distinct subconscious habits when picking ~300 numbers from 1..355. Comparing that distribution against 78 reference models (open-source lm.ikale.io engine) reveals what actually answered.',
+      lmdHowTitle: '💡 How to use (Auto-detected — no need to copy numbers back!)',
+      lmdHow1: '① Click "🎲 Copy 1 Quick Challenge" below (or "🎯 Generate 3-Prompt Suite" for calibrated % confidence);',
+      lmdHow2: '② Paste & send it in the chat box on the left, and wait for the model to finish outputting numbers (~400 output tokens);',
+      lmdHow3: '③ Done! This panel automatically reads the chat reply and shows the Top-6 match right here (click ↻ top-right if needed). To test an external relay/Cursor reply, click "📝 Test External Reply".',
       lmdBtnQuick1: '🎲 Copy 1 Quick Challenge',
-      lmdBtnSuite3: '🎯 Generate 3-Prompt Calibrated Suite',
-      lmdBtnManual: '📝 Paste External Reply',
-      lmdSuiteHint: 'Send in 3 separate turns to unlock temperature-calibrated Softmax probability:',
-      lmdCopyNth: (i, n) => `📋 Prompt #${i} (${n})`,
+      lmdBtnSuite3: '🎯 Generate 3-Prompt Suite',
+      lmdBtnManual: '📝 Test External Reply',
+      lmdSuiteHint: 'Send one prompt per turn (wait for reply before sending next) to unlock Softmax % confidence:',
+      lmdCopyNth: (i, n) => `📋 Copy #${i} (${n})`,
       lmdCopiedNth: (i) => `✓ Copied #${i}`,
-      lmdToast1: 'Copied 1 challenge! Paste & send in chat — auto-ranked once answered.',
-      lmdToastNth: (i) => `Copied challenge #${i}/3! Send one per turn.`,
+      lmdToast1: 'Copied challenge! Paste & send in chat — results appear here automatically once answered.',
+      lmdToastNth: (i) => `Copied #${i}/3! Paste & send in chat, wait for reply, then copy the next.`,
       lmdClaimLabel: 'Verify against:',
       lmdClaimAuto: 'Auto (current session model)',
-      lmdTaPh1: 'Reply #1 (required): paste 1..355 integer sequence from any model or relay',
+      lmdTaPh1: 'Reply #1 (required): paste the 1..355 number list from any external relay / API',
       lmdTaPh2: 'Reply #2 (optional): 2nd independent reply',
-      lmdTaPh3: 'Reply #3 (optional): 3rd reply unlocks calibrated Softmax %',
-      lmdRunBtn: '⚡ Score Against 78 Models',
-      lmdRunning: 'Scoring 751-D features…',
+      lmdTaPh3: 'Reply #3 (optional): 3rd reply unlocks Softmax % confidence',
+      lmdRunBtn: '⚡ Match Against 78 Models',
+      lmdRunning: 'Matching fingerprint…',
       lmdClearBtn: 'Clear / Auto',
-      lmdAutoTag: (u) => `📡 Auto-scored from chat (${u}/3)`,
-      lmdManualTag: (u) => `📝 Manual paste score (${u}/3)`,
-      lmdSeqMeta: (ac, ss, lbl) => `lag-1 autocorr ${ac} · small-step ${ss}% · ${lbl}`,
+      lmdAutoTag: (u) => `📡 Auto-detected from current chat (${u}/3)`,
+      lmdManualTag: (u) => `📝 Manual paste result (${u}/3)`,
+      lmdSeqMeta: (ac, ss, lbl) => `Sequence: lag-1 autocorr ${ac} · small-step ${ss}% · ${lbl}`,
       lmdClaimRowNote: '↳ claimed tier',
+      relearnBtn: '↺ Reset Baseline to Current Cycle',
+      relearnDoneToast: 'Baseline reset! Multiplier recalibrated to current cycle.',
       rangeToday: 'Today',
       range7d: '7D',
       range30d: '30D',
@@ -1465,6 +1552,21 @@
   let lmdManualClaim = '';
   let lmdScoring = false;
   let manualLmdResult = null;
+  let openDiagIds = {};
+  let lmdProbeModels = null;
+  let lmdSelectedModel = 'gemini-4-carbon-low';
+  let lmdAutoProbing = 0;
+
+  const DEFAULT_PROBE_MODELS = [
+    { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0228 },
+    { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0126 },
+    { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0228 },
+    { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0171 },
+    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', is_low: false, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', is_low: false, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.034 },
+    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', is_low: false, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
+    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', is_low: true, est_in_tokens: 2600, est_out_tokens: 620, est_usd: 0.0032 },
+  ];
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -2099,6 +2201,8 @@
         else if (reasons.includes('think_throttled')) lbl = t.fpBadgeThrottled;
         else if (reasons.includes('hydrogen_speed')) lbl = t.fpBadgeSpeed;
         badgeHtml = `<span class="fp-tag ${cls}">${esc(lbl)}</span>`;
+      } else if (st === 'orch_worker') {
+        badgeHtml = `<span class="fp-tag fp-trial">${esc(lang === 'zh' ? '🔧 编排子步·氢' : '🔧 Orch Worker')}</span>`;
       } else if (st === 'trial') {
         badgeHtml = `<span class="fp-tag fp-trial">${esc(t.fpBadgeTrial)}</span>`;
       } else if (st === 'verified') {
@@ -2159,7 +2263,17 @@
 
   function renderLmdCabin(fpSum) {
     const t = L();
+    const isZh = lang === 'zh';
     const activeLmd = manualLmdResult || sessionData?.lmd_analysis || null;
+    const probeModels = (Array.isArray(lmdProbeModels) && lmdProbeModels.length) ? lmdProbeModels : DEFAULT_PROBE_MODELS;
+    const curProbeModel = probeModels.find((m) => m.id === lmdSelectedModel) || probeModels[0];
+    if (curProbeModel && curProbeModel.id !== lmdSelectedModel) {
+      lmdSelectedModel = curProbeModel.id;
+    }
+    const estIn1 = curProbeModel ? curProbeModel.est_in_tokens : 2600;
+    const estOut1 = curProbeModel ? curProbeModel.est_out_tokens : 620;
+    const estUsd1 = curProbeModel ? curProbeModel.est_usd : 0.02;
+
     const claimOptions = [
       ['', t.lmdClaimAuto],
       ['gemini-pro-neon|Gemini Pro (Neon)', 'Gemini Pro (Neon)'],
@@ -2182,9 +2296,13 @@
         resultHtml = `<div class="lmd-verdict v-warn">${esc(activeLmd.message || activeLmd.error)}</div>`;
       } else {
         const cm = activeLmd.claim_match;
-        const srcTag = activeLmd.auto_from_session
-          ? t.lmdAutoTag(activeLmd.used_outputs || 0)
-          : t.lmdManualTag(activeLmd.used_outputs || 0);
+        const srcTag = activeLmd.auto_probed
+          ? (isZh
+            ? `🚀 自动探针盲测 · ${activeLmd.probed_model_label || activeLmd.probed_model_id} (${activeLmd.used_outputs || 0}/3 题)`
+            : `🚀 Auto-probed · ${activeLmd.probed_model_label || activeLmd.probed_model_id} (${activeLmd.used_outputs || 0}/3)`)
+          : (activeLmd.auto_from_session
+            ? t.lmdAutoTag(activeLmd.used_outputs || 0)
+            : t.lmdManualTag(activeLmd.used_outputs || 0));
         let verdictCls = '';
         let verdictTxt = '';
         if (activeLmd.decision === 'not_model' || activeLmd.decision === 'unscorable') {
@@ -2199,6 +2317,20 @@
         } else if (activeLmd.prediction_name) {
           verdictCls = 'v-ok';
           verdictTxt = `Top 1: ${activeLmd.prediction_name} (${activeLmd.family_prediction_name || ''})`;
+        }
+
+        const tel = activeLmd.telemetry || null;
+        let telHtml = '';
+        if (tel && (tel.input_tokens > 0 || tel.output_tokens > 0)) {
+          const idTxt = (tel.response_models && tel.response_models.length) ? ` · ${isZh ? '回传' : 'ID'} ${tel.response_models.join('/')}` : '';
+          const sigTxt = tel.sig_verified_calls > 0 ? (isZh ? ' · 原生签名✓' : ' · Sig✓') : '';
+          const spdTxt = tel.avg_decode_tok_per_sec > 0 ? ` · ${t.fpDecodeInline(Math.round(tel.avg_decode_tok_per_sec))}` : '';
+          telHtml = `
+            <div class="diag-formula num" style="margin-top:6px">
+              ${esc(isZh
+                ? `📊 本次盲测实际消耗：输入 ${fmtTok(tel.input_tokens)} · 输出 ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` (含思考 ${fmtTok(tel.thinking_tokens)})` : ''} · 实花费 ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}`
+                : `📊 Actual probe spend: in ${fmtTok(tel.input_tokens)} · out ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` (think ${fmtTok(tel.thinking_tokens)})` : ''} · ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}`)}
+            </div>`;
         }
 
         const topList = (activeLmd.top_results || []).slice(0, 6);
@@ -2233,6 +2365,7 @@
             ${manualLmdResult ? `<button id="lmd-clear-manual" style="padding:1px 7px;font-size:10.5px">${esc(t.lmdClearBtn)}</button>` : ''}
           </div>
           ${verdictTxt ? `<div class="lmd-verdict ${verdictCls}">${esc(verdictTxt)}</div>` : ''}
+          ${telHtml}
           ${topList.length ? `
             <div style="margin-top:6px">
               ${topList.map((r, idx) => {
@@ -2260,6 +2393,13 @@
       }
     }
 
+    const estCostLine = isZh
+      ? `💰 预计消耗（后台新建空白隐藏探针并自动归档，不携带当前长对话上下文，省 95%+ 输入费）：单题约 ~${fmtTok(estIn1)} 输入 + ~${fmtTok(estOut1)} 输出 Token（约 ${fmtUsd(estUsd1)}）；3 题并发约 ~${fmtTok(estIn1 * 3)} 输入 + ~${fmtTok(estOut1 * 3)} 输出（约 ${fmtUsd(estUsd1 * 3)}，解锁百分比置信度）。`
+      : `💰 Est. cost (runs in a clean auto-archived probe without your chat history): 1-prompt ~${fmtTok(estIn1)} in + ~${fmtTok(estOut1)} out (~${fmtUsd(estUsd1)}); 3-prompt suite ~${fmtUsd(estUsd1 * 3)} (unlocks Softmax %).`;
+    const orchProbeNote = isZh
+      ? '🧭 注：Orchestrator 编排模式本身就是「旗舰做计划 + 氢做执行」的混合预设，无需测掺氢；测模型底座直接选上方 Carbon / Neon / Opus 直连档位即可（推荐选 Low 档最省额度）。'
+      : '🧭 Note: Orchestrator intentionally delegates execution to Hydrogen by design; pick a direct Carbon / Neon / Opus model above (Low effort recommended to save tokens).';
+
     return `
       <section>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px">
@@ -2268,7 +2408,28 @@
         </div>
         <div class="lmd-card">
           <div class="lmd-desc">${esc(t.lmdDesc)}</div>
-          <div class="lmd-actions">
+          <div class="lmd-howto">
+            <div class="lmd-howto-title">${esc(isZh ? '🚀 方式一：选模型一键自动发送盲测（免复制粘贴）' : '🚀 Mode 1: One-Click Auto-Send Blind Test')}</div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:5px 0">
+              <select id="lmd-probe-model" style="font-size:11.5px;padding:3px 7px;max-width:100%" ${lmdAutoProbing ? 'disabled' : ''}>
+                ${probeModels.map((m) => `<option value="${esc(m.id)}"${m.id === lmdSelectedModel ? ' selected' : ''}>${esc(m.label)}${m.is_low ? (isZh ? ' · 省流推荐' : ' · Fast/Cheap') : ''}</option>`).join('')}
+              </select>
+              <button id="lmd-auto-1" class="pill active-pill num" ${lmdAutoProbing ? 'disabled' : ''}>
+                ${esc(lmdAutoProbing === 1
+                  ? (isZh ? '⏳ 正在自动采样 (约6~15s)…' : '⏳ Probing (~6–15s)…')
+                  : (isZh ? `🚀 一键发 1 题快速测 (~${fmtUsd(estUsd1)})` : `🚀 Auto-Send 1 (~${fmtUsd(estUsd1)})`))}
+              </button>
+              <button id="lmd-auto-3" class="pill num" ${lmdAutoProbing ? 'disabled' : ''}>
+                ${esc(lmdAutoProbing === 3
+                  ? (isZh ? '⏳ 并发 3 题采样中 (约8~20s)…' : '⏳ Probing 3 (~8–20s)…')
+                  : (isZh ? `🎯 一键并发 3 题校准测 (~${fmtUsd(estUsd1 * 3)})` : `🎯 Auto-Send 3 (~${fmtUsd(estUsd1 * 3)})`))}
+              </button>
+            </div>
+            <div class="dim num" style="font-size:10.5px">${esc(estCostLine)}</div>
+            <div class="dim" style="font-size:10.5px;margin-top:2px">${esc(orchProbeNote)}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+            <span class="dim" style="font-size:11px">${esc(isZh ? '或手动/外部测：' : 'Or manual:')}</span>
             <button id="lmd-gen-1" class="pill">${esc(t.lmdBtnQuick1)}</button>
             <button id="lmd-gen-3" class="pill">${esc(t.lmdBtnSuite3)}</button>
             <button id="lmd-toggle-manual" class="pill${lmdDrawerOpen ? ' active-pill' : ''}">${esc(t.lmdBtnManual)}</button>
@@ -2300,6 +2461,103 @@
           ${resultHtml}
         </div>
       </section>`;
+  }
+
+  function renderPoolBurnDetail(poolName, w5, w1) {
+    const t = L();
+    const isZh = lang === 'zh';
+    const renderWin = (title, w) => {
+      if (!w || (w.used_pct == null && !w.spent_usd)) {
+        return `
+          <div class="diag-win-box">
+            <div style="display:flex;justify-content:space-between"><strong>${esc(title)}</strong><span class="dim">${isZh ? '暂无活动数据' : 'No active usage'}</span></div>
+          </div>`;
+      }
+      const pSize = Number(w.party_size) || 1;
+      const usedP = w.used_pct != null ? `${Number(w.used_pct).toFixed(2)}%` : '--';
+      const spent = fmtUsd(w.spent_usd || 0);
+      const obsCap = w.observed_cap_usd != null ? fmtUsd(w.observed_cap_usd) : '--';
+      const refCap = w.ref_cap_usd != null ? fmtUsd(w.ref_cap_usd) : '--';
+      const refSrc = w.ref_cap_source === 'manual'
+        ? (isZh ? '手动设置参考总额' : 'Manual Ref Cap')
+        : (w.ref_cap_source === 'learned' ? (isZh ? '历史周期自动学习基线' : 'Learned Historical Cap') : (isZh ? '尚未建立基线 (满 8% 后自动记录)' : 'No baseline yet (auto-learns at ≥8%)'));
+      const multTxt = w.burn_multiplier != null ? `${Number(w.burn_multiplier).toFixed(2)}x` : (isZh ? '采样积累中 (<5%)' : 'Calibrating (<5%)');
+      const multCls = w.burn_status === 'spike' ? 'amber' : (w.burn_status === 'elevated' ? 'amber' : (w.burn_multiplier != null ? 'green' : 'dim'));
+
+      let obsFormula = '';
+      if (w.observed_cap_usd != null && w.used_pct > 0) {
+        if (w.has_delta && pSize === 1 && w.delta_pct > 0) {
+          obsFormula = isZh
+            ? `增量折算满额 = 期间本机花费 ${fmtUsd(w.post_base_usd)} ÷ 净增进度 ${w.delta_pct}% (从 ${w.baseline_pct}%→${usedP}) = ${obsCap}`
+            : `Delta observed 100% cap = ${fmtUsd(w.post_base_usd)} ÷ Δ${w.delta_pct}% (${w.baseline_pct}%→${usedP}) = ${obsCap}`;
+        } else {
+          obsFormula = isZh
+            ? `本周期折算 100% 满额 = (本机实测 ${spent}${pSize > 1 ? ` × ${pSize}人` : ''}) ÷ 官方已用 ${usedP} = ${obsCap}`
+            : `Current observed 100% cap = (${spent}${pSize > 1 ? ` × ${pSize}p` : ''}) ÷ ${usedP} = ${obsCap}`;
+        }
+      } else {
+        obsFormula = isZh
+          ? `本机本周期已记录 ${spent} · 官方已用进度 ${usedP}（需本机有调用且进度 >0% 才能反推满额）`
+          : `Local spend ${spent} · Official used ${usedP}`;
+      }
+
+      const ratioFormula = (w.burn_multiplier != null && w.ref_cap_usd != null && w.observed_cap_usd != null)
+        ? (isZh
+          ? `扣费倍率 = ${refSrc} ${refCap} ÷ 本周期折算满额 ${obsCap} = ${multTxt}`
+          : `Multiplier = ${refSrc} (${refCap}) ÷ Observed Cap (${obsCap}) = ${multTxt}`)
+        : (isZh ? `参考基准：${refSrc}${w.ref_cap_usd != null ? ` (${refCap})` : ''}` : `Baseline: ${refSrc}${w.ref_cap_usd != null ? ` (${refCap})` : ''}`);
+
+      return `
+        <div class="diag-win-box num">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px">
+            <strong>${esc(title)}</strong>
+            <span class="${multCls}" style="font-weight:600">${esc(multTxt)}</span>
+          </div>
+          <div class="dim">① ${esc(obsFormula)}</div>
+          <div class="dim">② ${esc(ratioFormula)}</div>
+          ${w.suspect_uncached_billing ? `<div class="amber" style="margin-top:2px">⚠ ${esc(isZh ? `若按缓存不打折全价计算为 ${fmtUsd(w.uncached_equiv_usd)}，与当前扣点幅度高度吻合（疑似缓存未打折扣点）` : `Uncached equivalent spend is ${fmtUsd(w.uncached_equiv_usd)} — matches server deduction rate`)}</div>` : ''}
+        </div>`;
+    };
+
+    const hasLearnedHigh = [w5, w1].some((w) => w && w.ref_cap_source === 'learned' && (w.burn_multiplier || 0) >= 1.25);
+    const explainHdr = isZh
+      ? '📐 倍率怎么算的：平时花多少钱耗尽 100% 额度（基准上限）÷ 按本周期速度花多少钱耗尽 100%（本周期折算满额）。1.00x = 与平时一致；1.83x = 当前每花 $1 掉的进度条是历史基线的 1.83 倍。'
+      : '📐 Formula: Reference 100% Cap ($) ÷ Current Cycle Observed 100% Cap ($). 1.00x = normal; 1.83x = each $1 spent drains 1.83× more quota % than baseline.';
+    const causesTxt = isZh
+      ? '🔍 出现 >1.5x 的 3 种原因自查：① 之前在「多人拼车」下学习了双倍历史基线，后来改成了「1人」（点下方按钮一键重置即可恢复 1.0x）；② 另一台电脑/CLI 或拼车队友也在用同一账号，但当前窗口设成了 1人；③ 若单人单机且重置后下一轮仍飙高，说明官方网关确实在上调扣点倍率。'
+      : '🔍 Common causes for >1.5x: ① Historical baseline was learned under a 2+ person setting before switching to 1-person (click Reset below); ② Another device/CLI or co-rider is also spending from this pool while set to 1-person; ③ Genuine server-side over-billing.';
+
+    return `
+      <div>${esc(explainHdr)}</div>
+      ${renderWin(isZh ? '⏱ 5 小时限额窗口' : '⏱ 5-Hour Window', w5)}
+      ${renderWin(isZh ? '📅 1 周限额窗口' : '📅 1-Week Window', w1)}
+      <div class="dim" style="margin-top:6px;font-size:10.5px">${esc(causesTxt)}</div>
+      ${hasLearnedHigh ? `
+        <div style="margin-top:6px">
+          <button class="pill active-pill" data-relearn-pool="${esc(poolName)}">${esc(t.relearnBtn)}</button>
+        </div>` : ''}`;
+  }
+
+  function renderDiagAccordionList(rows) {
+    const isZh = lang === 'zh';
+    return rows.map((r) => {
+      const isOpen = Boolean(openDiagIds[r.id]);
+      const isAlert = r.cls === 'fp-bad' || r.cls === 'fp-warn';
+      const expandPill = isAlert
+        ? `<span class="fp-tag" style="font-size:10px;padding:0 5px">${esc(isOpen ? (isZh ? '收起 ▴' : 'Hide ▴') : (isZh ? '原因 ▾' : 'Why ▾'))}</span>`
+        : `<span class="diag-chev${isOpen ? ' open' : ''}">▾</span>`;
+      return `
+        <div class="diag-acc">
+          <div class="diag-acc-head" data-diag-id="${esc(r.id)}">
+            <span style="font-size:12px">${esc(r.label)}</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">
+              <span class="fp-tag ${r.cls} num">${esc(r.text)}</span>
+              ${expandPill}
+            </span>
+          </div>
+          ${isOpen ? `<div class="diag-detail">${r.detailHtml}</div>` : ''}
+        </div>`;
+    }).join('');
   }
 
   function renderFingerprintView() {
@@ -2345,12 +2603,82 @@
       ? anomalyCalls
       : (fpFilter === 'hydrogen' ? hydrogenCalls : allRecent);
 
+    const isZh = lang === 'zh';
+    const tinkCnt = Number(fpSum.tink_sig_calls || 0);
+    const anthCnt = Number(fpSum.anthropic_sig_calls || 0);
+    const routeItems = fpSum.route_items || [];
+    const thinkItems = fpSum.think_items || [];
+    const speedItems = fpSum.speed_items || [];
+    const sigItems = fpSum.sig_mismatch_items || [];
+    const trialItems = fpSum.trial_items || [];
+
     const diagRows = [
-      { label: t.fpDiagRow1, text: downCnt > 0 ? t.fpDiagHits(downCnt) : t.fpDiagPass, cls: downCnt > 0 ? 'fp-bad' : 'fp-ok' },
-      { label: t.fpDiagRow2, text: throtCnt > 0 ? t.fpDiagHits(throtCnt) : t.fpDiagPass, cls: throtCnt > 0 ? 'fp-warn' : 'fp-ok' },
-      { label: t.fpDiagRow3, text: spdCnt > 0 ? t.fpDiagHits(spdCnt) : t.fpDiagPass, cls: spdCnt > 0 ? 'fp-warn' : 'fp-ok' },
-      { label: t.fpDiagRow4, text: sigBadCnt > 0 ? t.fpDiagHits(sigBadCnt) : t.fpDiagSigOk(sigOkCnt), cls: sigBadCnt > 0 ? 'fp-bad' : (sigOkCnt > 0 ? 'fp-ok' : '') },
-      { label: t.fpDiagRow5, text: trialCnt > 0 ? `🧪 ${trialCnt}` : '0', cls: trialCnt > 0 ? 'fp-trial' : '' },
+      {
+        id: 'd-route',
+        label: t.fpDiagRow1,
+        text: downCnt > 0 ? t.fpDiagHits(downCnt) : t.fpDiagPass,
+        cls: downCnt > 0 ? 'fp-bad' : 'fp-ok',
+        detailHtml: `
+          <div>${esc(isZh
+            ? `核对每轮请求的模型档位与网关实际回传的 response_model / #enum_id。本会话共 ${tot} 轮，实测回传真身 ${verCnt} 轮，跨档降级 ${downCnt} 次（其中掺氢 ${Number(fpSum.hydrogen_sub_calls || 0)} 次）。`
+            : `Compares requested tier vs gateway response_model / #enum_id across ${tot} calls (${verCnt} verified, ${downCnt} downgraded).`)}</div>
+          ${routeItems.length ? `<div class="diag-win-box num">${routeItems.map((it) => `
+            <div class="diag-sub-item">
+              <span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(it.requested_label)} → <strong>${esc(it.response_model || it.executed_label)}</strong>${it.enum_id ? ` (#${it.enum_id})` : ''}
+            </div>`).join('')}</div>` : ''}`,
+      },
+      {
+        id: 'd-think',
+        label: t.fpDiagRow2,
+        text: throtCnt > 0 ? t.fpDiagHits(throtCnt) : t.fpDiagPass,
+        cls: throtCnt > 0 ? 'fp-warn' : 'fp-ok',
+        detailHtml: `
+          <div>${esc(isZh
+            ? `检测推理模型在长输出时是否出现「思考 Token = 0（思考归零）」或「连续 ≥3 轮思考占比 <2.5%（软降智阉割）」。当前会话平均思考率 ${avgThinkPct.toFixed(1)}%（共思考 ${fmtTok(s.thinking_tokens || 0)} / 总输出 ${fmtTok(s.output_tokens || 0)}）。`
+            : `Checks for 0-thinking bypasses or ≥3 consecutive shallow-thinking turns (<2.5%). Session avg thinking ratio: ${avgThinkPct.toFixed(1)}%.`)}</div>
+          ${thinkItems.length ? `<div class="diag-win-box num">${thinkItems.map((it) => `
+            <div class="diag-sub-item">
+              <span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(it.response_model || it.requested_label)} · ${esc(isZh ? `思考 ${fmtTok(it.think_tokens)} / 输出 ${fmtTok(it.out_tokens)} (${it.think_pct}%)` : `think ${fmtTok(it.think_tokens)} / out ${fmtTok(it.out_tokens)} (${it.think_pct}%)`)}
+            </div>`).join('')}</div>` : ''}`,
+      },
+      {
+        id: 'd-speed',
+        label: t.fpDiagRow3,
+        text: spdCnt > 0 ? t.fpDiagHits(spdCnt) : t.fpDiagPass,
+        cls: spdCnt > 0 ? 'fp-warn' : 'fp-ok',
+        detailHtml: `
+          <div>${esc(isZh
+            ? `即使网关不改模型名字，轻量模型（如 Hydrogen）的物理显存带宽远快于重型旗舰。当高阶模型在浅思考下飙出总速 ≥120~155 tok/s 或纯解码 ≥220 tok/s 时告警。当前会话总均速 ${avgTps.toFixed(1)} tok/s · 纯解码均速 ${avgDecTps.toFixed(1)} tok/s。`
+            : `Flags flagship calls exhibiting lightweight Hydrogen physical speed (≥120–155 tok/s overall or ≥220 tok/s pure decode with shallow thinking). Avg: ${avgTps.toFixed(1)} tok/s (pure decode ${avgDecTps.toFixed(1)} tok/s).`)}</div>
+          ${speedItems.length ? `<div class="diag-win-box num">${speedItems.map((it) => `
+            <div class="diag-sub-item">
+              <span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(it.response_model || it.requested_label)} · ${it.tok_per_sec} tok/s${it.decode_tok_per_sec > 0 ? ` (${esc(t.fpDecodeInline(Math.round(it.decode_tok_per_sec)))})` : ''}
+            </div>`).join('')}</div>` : ''}`,
+      },
+      {
+        id: 'd-sig',
+        label: t.fpDiagRow4,
+        text: sigBadCnt > 0 ? t.fpDiagHits(sigBadCnt) : t.fpDiagSigOk(sigOkCnt),
+        cls: sigBadCnt > 0 ? 'fp-bad' : (sigOkCnt > 0 ? 'fp-ok' : ''),
+        detailHtml: `
+          <div>${esc(isZh
+            ? `解析本地 Protobuf 思维链中的原厂加密签名头（thought_signature）：Google 原生模型带 Tink AEAD 0x01 头，Claude 带 Anthropic Base64 签名，第三方套壳中转无法伪造。本会话已验真 ${sigOkCnt} 次（Google Tink ${tinkCnt} 次 · Anthropic ${anthCnt} 次），冲突 ${sigBadCnt} 次。`
+            : `Verifies cryptographic thought_signature headers in local Protobuf records: ${sigOkCnt} verified (Google Tink: ${tinkCnt}, Anthropic: ${anthCnt}), ${sigBadCnt} mismatches.`)}</div>
+          ${sigItems.length ? `<div class="diag-win-box num">${sigItems.map((it) => `
+            <div class="diag-sub-item"><span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(it.requested_label)} vs sig=${esc(it.sig_kind)}</div>`).join('')}</div>` : ''}`,
+      },
+      {
+        id: 'd-trial',
+        label: t.fpDiagRow5,
+        text: trialCnt > 0 ? `🧪 ${trialCnt}` : '0',
+        cls: trialCnt > 0 ? 'fp-trial' : '',
+        detailHtml: `
+          <div>${esc(isZh
+            ? `统计后端是否将请求灰度路由至带 -trial 后缀的预览权重（属官方同档灰度测试，不计入异常掺水率）。本会话命中 ${trialCnt} 次。`
+            : `Counts calls routed to official -trial preview weights (${trialCnt} in this session; not counted as dilution).`)}</div>
+          ${trialItems.length ? `<div class="diag-win-box num">${trialItems.map((it) => `
+            <div class="diag-sub-item">${esc(fmtTime(it.timestamp))} · ${esc(it.response_model)}</div>`).join('')}</div>` : ''}`,
+      },
     ];
 
     const cbCnt = Number(bill.cache_bust_calls || 0);
@@ -2358,6 +2686,31 @@
     const empCnt = Number(bill.empty_billed_calls || 0);
     const retCnt = Number(bill.rapid_retry_calls || 0);
     const empUsd = Number(bill.empty_billed_usd || 0);
+    const cbItems = (bill.cache_bust_items && bill.cache_bust_items.length)
+      ? bill.cache_bust_items
+      : allRecent.filter((c) => (c.billing_flags || []).includes('cache_bust')).map((c) => ({
+        timestamp: c.timestamp,
+        model: c.display_name,
+        gap_sec: null,
+        prev_in_tokens: 0,
+        total_in_tokens: (c.input_tokens || 0) + (c.cache_read_tokens || 0) + (c.cache_write_tokens || 0),
+        uncached_in_tokens: c.input_tokens || 0,
+        cache_read_tokens: c.cache_read_tokens || 0,
+        hit_rate: c.cache_hit_rate || 0,
+        actual_cost_usd: c.cost_usd || 0,
+        ideal_cost_usd: null,
+        extra_usd: null,
+      }));
+    const erItems = (bill.empty_retry_items && bill.empty_retry_items.length)
+      ? bill.empty_retry_items
+      : allRecent.filter((c) => (c.billing_flags || []).some((f) => f === 'empty_billed' || f === 'rapid_retry')).map((c) => ({
+        timestamp: c.timestamp,
+        model: c.display_name,
+        flags: c.billing_flags || [],
+        total_in_tokens: (c.input_tokens || 0) + (c.cache_read_tokens || 0) + (c.cache_write_tokens || 0),
+        output_tokens: c.output_tokens || 0,
+        cost_usd: c.cost_usd || 0,
+      }));
 
     const pickPoolBurn = (w5, w1) => {
       const cands = [w5, w1].filter((w) => w && w.burn_multiplier != null && w.burn_status && w.burn_status !== 'calibrating');
@@ -2371,21 +2724,72 @@
     };
 
     const qWins = quotaData?.windows || {};
-    const gemBurn = pickPoolBurn(qWins['gemini-5h'] || qWins['5h'], qWins['gemini-1w'] || qWins['1w']);
-    const claudeBurn = pickPoolBurn(qWins['claude-5h'], qWins['claude-1w']);
+    const gemW5 = qWins['gemini-5h'] || qWins['5h'] || null;
+    const gemW1 = qWins['gemini-1w'] || qWins['1w'] || null;
+    const claudeW5 = qWins['claude-5h'] || null;
+    const claudeW1 = qWins['claude-1w'] || null;
+    const gemBurn = pickPoolBurn(gemW5, gemW1);
+    const claudeBurn = pickPoolBurn(claudeW5, claudeW1);
     const quotaDiagRows = [
       {
+        id: 'q-cache',
         label: t.fpQRowCache,
         text: cbCnt > 0 ? t.fpQCacheBustWarn(cbCnt, fmtUsd(cbUsd)) : t.fpQCacheHitOk((s.cache_hit_rate || 0).toFixed(0)),
         cls: cbCnt > 0 ? 'fp-warn' : 'fp-ok',
+        detailHtml: `
+          <div>${esc(isZh
+            ? `同一模型连续对话（间隔 ≤4.5 分钟，排除隔夜自然过期，且未运行 /compact）正常应命中 ≥85% KV 缓存（约 1 折）。若某轮命中率骤降至 <25%，原本可打 1 折的前缀被迫按 100% 全价重算：`
+            : `In active same-model turns (≤4.5m gap, no compaction), KV cache hit should be ≥85%. When hit drops <25%, prefix tokens are re-billed at full uncached input price:`)}</div>
+          <div class="diag-formula">${esc(isZh
+            ? '单笔多耗 = (85% × 上轮上下文 − 本轮实读缓存) × (全价输入单价 − 缓存读取单价)'
+            : 'Extra Cost = (85% × prev_context − cache_read) × (input_rate − cache_rate)')}</div>
+          ${cbCnt > 0 && cbItems.length ? `
+            <div class="diag-win-box num">
+              <div style="font-weight:600;margin-bottom:2px">${esc(isZh ? `本会话共捕获 ${cbCnt} 次热缓存击穿（合计多耗 ~${fmtUsd(cbUsd)}）：` : `${cbCnt} warm cache busts detected (~${fmtUsd(cbUsd)} extra):`)}</div>
+              ${cbItems.map((it) => `
+                <div class="diag-sub-item">
+                  <div style="display:flex;justify-content:space-between;gap:6px">
+                    <span><strong>${esc(fmtTime(it.timestamp))}</strong> · ${esc(it.model)}${it.gap_sec != null ? ` · ${esc(isZh ? `距上轮 ${it.gap_sec}s` : `+${it.gap_sec}s`)}` : ''}</span>
+                    <span class="amber" style="font-weight:600">${it.extra_usd != null ? `+${fmtUsd(it.extra_usd)}` : fmtUsd(it.actual_cost_usd)}</span>
+                  </div>
+                  <div class="dim">${esc(isZh
+                    ? `${it.prev_in_tokens ? `上轮 ${fmtTok(it.prev_in_tokens)} → ` : ''}本轮未命中 ${fmtTok(it.uncached_in_tokens)} / 缓存 ${fmtTok(it.cache_read_tokens)} (命中率 ${it.hit_rate}%)${it.ideal_cost_usd != null ? ` · 实扣 ${fmtUsd(it.actual_cost_usd)} vs 正常缓存约 ${fmtUsd(it.ideal_cost_usd)}` : ''}`
+                    : `Uncached ${fmtTok(it.uncached_in_tokens)} / cached ${fmtTok(it.cache_read_tokens)} (${it.hit_rate}% hit)${it.ideal_cost_usd != null ? ` · actual ${fmtUsd(it.actual_cost_usd)} vs ideal ~${fmtUsd(it.ideal_cost_usd)}` : ''}`)}</div>
+                </div>`).join('')}
+            </div>` : `<div class="green" style="margin-top:4px">${esc(isZh ? `✓ 本会话整体缓存命中率 ${(s.cache_hit_rate || 0).toFixed(1)}%，未发生热对话中途缓存击穿。` : `✓ Session cache hit ${(s.cache_hit_rate || 0).toFixed(1)}% — no mid-session warm cache busts.`)}</div>`}`,
       },
       {
+        id: 'q-empty',
         label: t.fpQRowEmpty,
         text: (empCnt > 0 || retCnt > 0) ? t.fpQEmptyWarn(empCnt, retCnt, fmtUsd(empUsd)) : t.fpDiagPass,
         cls: (empCnt > 0 || retCnt > 0) ? 'fp-bad' : 'fp-ok',
+        detailHtml: `
+          <div>${esc(isZh
+            ? '排查两类异常烧额度：① 超长思考超时或网关断流导致正式输出 0 token，但仍扣除了 ≥4k 上下文输入费；② 上一轮异常中断后 4 秒内自动重发 ≥15k 大上下文请求（如 xhigh 死循环重试）。'
+            : 'Detects (1) 0-output aborted/timed-out calls that still billed ≥4k input tokens, and (2) ≤4s rapid retry loops resending ≥15k context.')}</div>
+          ${erItems.length ? `
+            <div class="diag-win-box num">
+              ${erItems.map((it) => `
+                <div class="diag-sub-item" style="display:flex;justify-content:space-between;gap:6px">
+                  <span><strong>${esc(fmtTime(it.timestamp))}</strong> · ${esc(it.model)} · ${esc(isZh ? `输入 ${fmtTok(it.total_in_tokens)} / 输出 ${fmtTok(it.output_tokens)}` : `in ${fmtTok(it.total_in_tokens)} / out ${fmtTok(it.output_tokens)}`)}</span>
+                  <span class="amber">${fmtUsd(it.cost_usd)}</span>
+                </div>`).join('')}
+            </div>` : `<div class="green" style="margin-top:4px">${esc(isZh ? '✓ 本会话无 0 输出白扣费或死循环秒级重试。' : '✓ No 0-output billed turns or rapid retry loops in this session.')}</div>`}`,
       },
-      { label: t.fpQRowGemini, text: gemBurn.text, cls: gemBurn.cls },
-      { label: t.fpQRowClaude, text: claudeBurn.text, cls: claudeBurn.cls },
+      {
+        id: 'q-gemini',
+        label: t.fpQRowGemini,
+        text: gemBurn.text,
+        cls: gemBurn.cls,
+        detailHtml: renderPoolBurnDetail('gemini', gemW5, gemW1),
+      },
+      {
+        id: 'q-claude',
+        label: t.fpQRowClaude,
+        text: claudeBurn.text,
+        cls: claudeBurn.cls,
+        detailHtml: renderPoolBurnDetail('claude', claudeW5, claudeW1),
+      },
     ];
 
     return `
@@ -2397,6 +2801,13 @@
         <div><strong>${esc(t.zeroTokTitle)}</strong></div>
         <div class="dim">${esc(t.zeroTokSub)}</div>
       </div>
+      ${(Number(fpSum.orch_worker_calls || 0) > 0 || fpSum.orch_mode_active) ? `
+        <div class="lmd-howto" style="margin-bottom:10px">
+          <div class="lmd-howto-title">${esc(isZh ? '🧭 已识别 Orchestrator 编排模式（正常切氢不计入异常）' : '🧭 Orchestrator Mode Detected (Expected Hydrogen Worker)')}</div>
+          <div class="dim">${esc(isZh
+            ? `Orchestrator 模式本身就是「旗舰（Carbon/Neon/Argon）负责规划 + 派发 Hydrogen 执行子步骤」的官方架构。本会话共 ${Number(fpSum.orch_worker_calls || 0)} 次编排切氢已自动排除，不计入掺水率；若希望全程纯旗舰执行，可在模型选择栏改选直连的 Carbon / Neon。`
+            : `Orchestrator intentionally pairs a flagship planner with Hydrogen worker steps (${Number(fpSum.orch_worker_calls || 0)} calls excluded from dilution). Switch to direct Carbon / Neon in the model selector if you want 100% flagship execution.`)}</div>
+        </div>` : ''}
       ${sw ? `
         <div class="pills" style="margin-bottom:10px">
           <button class="pill${useSwarm ? ' active-pill' : ''}" data-scope="swarm">${esc(t.swarmAll(sw.member_count))}</button>
@@ -2426,21 +2837,13 @@
       </div>
 
       <section style="margin-top:4px">
-        <h2>${esc(t.fpDiagSection)}</h2>
-        ${diagRows.map((r) => `
-          <div class="list-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0">
-            <span style="font-size:12px">${esc(r.label)}</span>
-            <span class="fp-tag ${r.cls} num">${esc(r.text)}</span>
-          </div>`).join('')}
+        <h2>${esc(t.fpDiagSection)} <span class="hint">${esc(t.fpClickExpandHint)}</span></h2>
+        ${renderDiagAccordionList(diagRows)}
       </section>
 
       <section>
-        <h2>${esc(t.fpQuotaSection)}</h2>
-        ${quotaDiagRows.map((r) => `
-          <div class="list-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0">
-            <span style="font-size:12px">${esc(r.label)}</span>
-            <span class="fp-tag ${r.cls} num">${esc(r.text)}</span>
-          </div>`).join('')}
+        <h2>${esc(t.fpQuotaSection)} <span class="hint">${esc(t.fpClickExpandHint)}</span></h2>
+        ${renderDiagAccordionList(quotaDiagRows)}
       </section>
 
       ${renderLmdCabin(fpSum)}
@@ -2453,7 +2856,9 @@
             const enumTxt = g.enum_id > 0 ? `#${g.enum_id}` : '';
             const badge = g.is_diluted
               ? `<span class="fp-tag fp-bad">${esc(t.fpDiagHits(g.diluted_calls))}</span>`
-              : (g.is_trial ? `<span class="fp-tag fp-trial">${esc(t.fpBadgeTrial)}</span>` : (g.resp_verified ? `<span class="fp-tag fp-ok">${esc(t.fpBadgePure)}</span>` : `<span class="fp-tag">${esc(t.fpBadgeEnum)}</span>`));
+              : (g.orch_worker_calls > 0
+                ? `<span class="fp-tag fp-trial">${esc(isZh ? '🔧 编排执行·氢' : '🔧 Orch Worker')}</span>`
+                : (g.is_trial ? `<span class="fp-tag fp-trial">${esc(t.fpBadgeTrial)}</span>` : (g.resp_verified ? `<span class="fp-tag fp-ok">${esc(t.fpBadgePure)}</span>` : `<span class="fp-tag">${esc(t.fpBadgeEnum)}</span>`)));
             return `
               <div class="list-item">
                 <div class="list-top">
@@ -3001,7 +3406,8 @@
     if (!force && document.activeElement?.classList?.contains('lmd-ta')) return;
     const key = JSON.stringify({
       lang, activeTab, fpFilter, showUpdateBar, checkingUpdate, updateState,
-      lmdDrawerOpen, lmdScoring, lmdCopiedIdx, lmdChallengesLen: lmdChallenges.length, manualLmdResult,
+      lmdDrawerOpen, lmdScoring, lmdCopiedIdx, lmdChallengesLen: lmdChallenges.length, manualLmdResult, openDiagIds,
+      lmdSelectedModel, lmdAutoProbing, lmdModelsLen: lmdProbeModels ? lmdProbeModels.length : 0,
       accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
       selectedAccount, claimingUnassigned, accountsSummary,
       historyRange, historySearch, historySourceFilter, convSort, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
@@ -3041,7 +3447,7 @@
         if (activeTab === 'history' || activeTab === 'conversations') fetchHistory();
         if (activeTab === 'pricing') fetchPricing();
         if (activeTab === 'session') fetchSession();
-        if (activeTab === 'fingerprint') { fetchSession(); fetchQuota(false); }
+        if (activeTab === 'fingerprint') { fetchSession(); fetchQuota(false); fetchLmdModels(); }
         if (activeTab === 'quota') fetchQuota(false);
       });
     });
@@ -3276,6 +3682,79 @@
         renderAll(true);
       });
     });
+
+    main.querySelectorAll('[data-diag-id]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.getAttribute('data-diag-id');
+        if (!id) return;
+        openDiagIds = { ...openDiagIds, [id]: !openDiagIds[id] };
+        renderAll(true);
+      });
+    });
+
+    main.querySelectorAll('[data-relearn-pool]').forEach((el) => {
+      el.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const pool = el.getAttribute('data-relearn-pool') || 'gemini';
+        try {
+          const qs = new URLSearchParams({ pool });
+          applyAccountParams(qs);
+          const res = await doFetch(`/api/quota/relearn?${qs}`);
+          if (!res.ok) throw new Error('need-restart');
+          const data = await res.json();
+          if (data.error) throw new Error(data.message || data.error);
+          quotaData = data;
+          showToast(t.relearnDoneToast);
+          renderAll(true);
+        } catch {
+          showToast(lang === 'zh' ? '请先将插件关闭再开启一次以启用基线重置接口' : 'Toggle plugin off/on once to enable baseline reset');
+        }
+      });
+    });
+
+    const probeModelSel = document.getElementById('lmd-probe-model');
+    if (probeModelSel) {
+      probeModelSel.addEventListener('change', () => {
+        lmdSelectedModel = probeModelSel.value || 'gemini-4-carbon-low';
+        renderAll(true);
+      });
+    }
+
+    const triggerAutoProbe = async (cnt) => {
+      if (lmdAutoProbing) return;
+      lmdAutoProbing = cnt;
+      renderAll(true);
+      try {
+        const qs = new URLSearchParams({
+          model: lmdSelectedModel,
+          count: String(cnt),
+          lang,
+        });
+        const res = await doFetch(`/api/lmd/auto-probe?${qs}`);
+        if (!res.ok) throw new Error('need-restart');
+        const data = await res.json();
+        if (data.error) {
+          manualLmdResult = { error: data.error, message: data.message || data.error };
+        } else {
+          manualLmdResult = data;
+          fetchQuota(false);
+        }
+      } catch (err) {
+        const msg = err?.message === 'need-restart'
+          ? (lang === 'zh' ? '请先在右侧面板开关处关闭再开启一次插件，以加载新版自动发题后台' : 'Please toggle plugin off/on once to enable auto-probe backend')
+          : (err?.message || 'Auto-probe failed');
+        manualLmdResult = { error: 'failed', message: msg };
+      } finally {
+        lmdAutoProbing = 0;
+        renderAll(true);
+      }
+    };
+
+    const auto1Btn = document.getElementById('lmd-auto-1');
+    if (auto1Btn) auto1Btn.addEventListener('click', () => triggerAutoProbe(1));
+
+    const auto3Btn = document.getElementById('lmd-auto-3');
+    if (auto3Btn) auto3Btn.addEventListener('click', () => triggerAutoProbe(3));
 
     const genLmd1Btn = document.getElementById('lmd-gen-1');
     if (genLmd1Btn) {
@@ -3754,6 +4233,22 @@
   }
 
   // --- Data fetching ---------------------------------------------------------
+
+  async function fetchLmdModels() {
+    if (lmdProbeModels) return;
+    try {
+      const res = await doFetch('/api/lmd/models');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.models) && data.models.length) {
+        lmdProbeModels = data.models;
+        if (!lmdProbeModels.some((m) => m.id === lmdSelectedModel)) {
+          lmdSelectedModel = lmdProbeModels[0].id;
+        }
+        renderAll(true);
+      }
+    } catch { /* fallback list remains active */ }
+  }
 
   async function fetchReport() {
     const qs = new URLSearchParams({ conversationId, workspace });
