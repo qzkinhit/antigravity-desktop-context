@@ -1618,6 +1618,9 @@
   let lmdHistory = readLocalLmdHistory();
   let selectedLmdId = '';
   let lmdHistoryLoaded = false;
+  let lmdLatestOpen = true;
+  let lmdHistOpen = false;
+  let openLmdHistIds = {};
 
   const DEFAULT_PROBE_MODELS = [
     { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', is_low: false, is_recommended: true, est_in_tokens: 2600, est_out_tokens: 2400, est_usd: 0.0584 },
@@ -2334,25 +2337,112 @@
       </div>`;
   }
 
+  function renderSingleLmdDetail(rec, showDeleteBtn = false) {
+    const t = L();
+    const isZh = lang === 'zh';
+    if (!rec) return '';
+    if (rec.error) {
+      return `<div class="lmd-verdict v-warn">${esc(rec.message || rec.error)}</div>`;
+    }
+    const cm = rec.claim_match;
+    let verdictCls = '';
+    let verdictTxt = '';
+    if (rec.decision === 'not_model' || rec.decision === 'unscorable') {
+      verdictCls = 'v-warn';
+      verdictTxt = `${rec.evidence?.label || ''}：${rec.evidence?.reason || ''}`;
+    } else if (cm) {
+      if (cm.status === 'match') verdictCls = 'v-ok';
+      else if (cm.status === 'cross_vendor_sub') verdictCls = 'v-bad';
+      else if (cm.status === 'tier_downgrade' || cm.status === 'warn_mismatch') verdictCls = 'v-warn';
+      const icon = cm.status === 'match' ? '✓ ' : (cm.status === 'cross_vendor_sub' ? '🚨 ' : (cm.status === 'tier_downgrade' ? '⚠ ' : '≈ '));
+      verdictTxt = `${icon}${cm.summary}`;
+    } else if (rec.prediction_name) {
+      verdictCls = 'v-ok';
+      verdictTxt = `Top 1: ${rec.prediction_name} (${rec.family_prediction_name || ''})`;
+    }
+
+    const tel = rec.telemetry || null;
+    let telHtml = '';
+    if (tel && (tel.input_tokens > 0 || tel.output_tokens > 0)) {
+      const idTxt = (tel.response_models && tel.response_models.length) ? ` · ${isZh ? '回传' : 'ID'} ${tel.response_models.join('/')}` : '';
+      const sigTxt = tel.sig_verified_calls > 0 ? (isZh ? ' · 原生签名✓' : ' · Sig✓') : '';
+      const spdTxt = tel.avg_decode_tok_per_sec > 0 ? ` · ${t.fpDecodeInline(Math.round(tel.avg_decode_tok_per_sec))}` : '';
+      telHtml = `
+        <div class="diag-formula num" style="margin-top:6px">
+          ${esc(isZh
+            ? `📊 实际消耗：输入 ${fmtTok(tel.input_tokens)} · 输出 ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` (含思考 ${fmtTok(tel.thinking_tokens)})` : ''} · 实花费 ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}`
+            : `📊 Actual spend: in ${fmtTok(tel.input_tokens)} · out ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` (think ${fmtTok(tel.thinking_tokens)})` : ''} · ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}`)}
+        </div>`;
+    }
+
+    const topList = (rec.top_results || []).slice(0, 6);
+    const scores = topList.map((r) => Number(r.score) || 0);
+    const maxS = scores.length ? Math.max(...scores) : 1;
+    const minS = scores.length ? Math.min(...scores, 0) : 0;
+    const spanS = Math.max(maxS - minS, 0.5);
+
+    let extraClaimRow = '';
+    if (cm && cm.best_exact_rank && cm.best_exact_rank > 6 && cm.best_exact_model) {
+      const hit = (rec.top_results || []).find((r) => r.rank === cm.best_exact_rank);
+      const rightTxt = hit
+        ? (hit.probability != null ? `${(hit.probability * 100).toFixed(1)}% · z=${hit.score.toFixed(2)}` : `z=${hit.score.toFixed(2)}`)
+        : `#${cm.best_exact_rank}`;
+      extraClaimRow = `
+        <div class="lmd-rank-row num" style="opacity:0.85">
+          <span class="amber">#${cm.best_exact_rank}</span>
+          <span class="amber" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cm.best_exact_model)}</span>
+          <span class="dim" style="font-size:10.5px">${esc(t.lmdClaimRowNote)}</span>
+          <span class="amber">${esc(rightTxt)}</span>
+        </div>`;
+    }
+
+    const seq = rec.sequence;
+    const seqLine = seq
+      ? t.lmdSeqMeta(seq.autocorrelation, (seq.small_step_share * 100).toFixed(1), rec.evidence?.label || '')
+      : (rec.evidence?.reason || '');
+
+    return `
+      ${verdictTxt ? `<div class="lmd-verdict ${verdictCls}">${esc(verdictTxt)}</div>` : ''}
+      ${telHtml}
+      ${topList.length ? `
+        <div style="margin-top:6px">
+          ${topList.map((r, idx) => {
+            const barPct = r.probability != null
+              ? Math.max(4, Math.round(r.probability * 100))
+              : Math.max(8, Math.round(((r.score - minS) / spanS) * 100));
+            const barColor = idx === 0 ? 'var(--c-green)' : 'var(--c-agent)';
+            const scoreTxt = r.probability != null
+              ? `${(r.probability * 100).toFixed(1)}% · z=${r.score.toFixed(2)}`
+              : `z=${r.score.toFixed(2)}`;
+            return `
+              <div class="lmd-rank-row num">
+                <span class="${idx === 0 ? 'green' : 'dim'}" style="font-weight:${idx === 0 ? '600' : '400'}">#${r.rank}</span>
+                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                  <span style="font-weight:${idx === 0 ? '600' : '400'}">${esc(r.display_name)}</span>
+                  <span class="dim" style="font-size:10px"> · ${esc(r.family_name)}</span>
+                </div>
+                <div class="lmd-bar"><div class="lmd-bar-fill" style="width:${barPct}%;background:${barColor}"></div></div>
+                <span class="${idx === 0 ? 'green' : 'dim'}" style="font-size:11px;white-space:nowrap">${esc(scoreTxt)}</span>
+              </div>`;
+          }).join('')}
+          ${extraClaimRow}
+        </div>` : ''}
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:5px;flex-wrap:wrap">
+        <span class="dim num" style="font-size:10.5px">${esc(seqLine)}</span>
+        ${showDeleteBtn && rec.id ? `<button data-lmd-del-id="${esc(rec.id)}" style="font-size:10px;padding:1px 6px;opacity:0.8">${esc(isZh ? '🗑 删除此条记录' : '🗑 Delete record')}</button>` : ''}
+      </div>`;
+  }
+
   function renderLmdCabin(fpSum) {
     const t = L();
     const isZh = lang === 'zh';
     if (sessionData?.lmd_analysis && !sessionData.lmd_analysis.error) {
       lmdHistory = mergeLmdRecords([sessionData.lmd_analysis], lmdHistory);
     }
-    let activeLmd = null;
-    if (manualLmdResult?.error) {
-      activeLmd = manualLmdResult;
-    } else if (selectedLmdId) {
-      activeLmd = lmdHistory.find((r) => r.id === selectedLmdId) || null;
-    }
-    if (!activeLmd) {
-      activeLmd = (manualLmdResult && !manualLmdResult.error ? manualLmdResult : null)
-        || sessionData?.lmd_analysis
-        || lmdHistory[0]
-        || null;
-    }
-    const activeId = activeLmd?.id || '';
+    const latestRec = (manualLmdResult && !manualLmdResult.error ? manualLmdResult : null)
+      || sessionData?.lmd_analysis
+      || lmdHistory[0]
+      || null;
     const probeModels = (Array.isArray(lmdProbeModels) && lmdProbeModels.length) ? lmdProbeModels : DEFAULT_PROBE_MODELS;
     const curProbeModel = probeModels.find((m) => m.id === lmdSelectedModel) || probeModels[0];
     if (curProbeModel && curProbeModel.id !== lmdSelectedModel) {
@@ -2379,143 +2469,76 @@
     ];
 
     let resultHtml = '';
-    if (activeLmd) {
-      if (activeLmd.error) {
-        resultHtml = `<div class="lmd-verdict v-warn">${esc(activeLmd.message || activeLmd.error)}</div>`;
-      } else {
-        const cm = activeLmd.claim_match;
-        const srcTag = activeLmd.auto_probed
-          ? (isZh
-            ? `🚀 自动探针盲测 · ${activeLmd.probed_model_label || activeLmd.probed_model_id} (${activeLmd.used_outputs || 0}/3 题)`
-            : `🚀 Auto-probed · ${activeLmd.probed_model_label || activeLmd.probed_model_id} (${activeLmd.used_outputs || 0}/3)`)
-          : (activeLmd.auto_from_session
-            ? t.lmdAutoTag(activeLmd.used_outputs || 0)
-            : t.lmdManualTag(activeLmd.used_outputs || 0));
-        let verdictCls = '';
-        let verdictTxt = '';
-        if (activeLmd.decision === 'not_model' || activeLmd.decision === 'unscorable') {
-          verdictCls = 'v-warn';
-          verdictTxt = `${activeLmd.evidence?.label || ''}：${activeLmd.evidence?.reason || ''}`;
-        } else if (cm) {
-          if (cm.status === 'match') verdictCls = 'v-ok';
-          else if (cm.status === 'cross_vendor_sub') verdictCls = 'v-bad';
-          else if (cm.status === 'tier_downgrade' || cm.status === 'warn_mismatch') verdictCls = 'v-warn';
-          const icon = cm.status === 'match' ? '✓ ' : (cm.status === 'cross_vendor_sub' ? '🚨 ' : (cm.status === 'tier_downgrade' ? '⚠ ' : '≈ '));
-          verdictTxt = `${icon}${cm.summary}`;
-        } else if (activeLmd.prediction_name) {
-          verdictCls = 'v-ok';
-          verdictTxt = `Top 1: ${activeLmd.prediction_name} (${activeLmd.family_prediction_name || ''})`;
-        }
-
-        const tel = activeLmd.telemetry || null;
-        let telHtml = '';
-        if (tel && (tel.input_tokens > 0 || tel.output_tokens > 0)) {
-          const idTxt = (tel.response_models && tel.response_models.length) ? ` · ${isZh ? '回传' : 'ID'} ${tel.response_models.join('/')}` : '';
-          const sigTxt = tel.sig_verified_calls > 0 ? (isZh ? ' · 原生签名✓' : ' · Sig✓') : '';
-          const spdTxt = tel.avg_decode_tok_per_sec > 0 ? ` · ${t.fpDecodeInline(Math.round(tel.avg_decode_tok_per_sec))}` : '';
-          telHtml = `
-            <div class="diag-formula num" style="margin-top:6px">
-              ${esc(isZh
-                ? `📊 本次盲测实际消耗：输入 ${fmtTok(tel.input_tokens)} · 输出 ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` (含思考 ${fmtTok(tel.thinking_tokens)})` : ''} · 实花费 ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}`
-                : `📊 Actual probe spend: in ${fmtTok(tel.input_tokens)} · out ${fmtTok(tel.output_tokens)}${tel.thinking_tokens > 0 ? ` (think ${fmtTok(tel.thinking_tokens)})` : ''} · ${fmtUsd(tel.cost_usd)}${idTxt}${sigTxt}${spdTxt}`)}
-            </div>`;
-        }
-
-        const topList = (activeLmd.top_results || []).slice(0, 6);
-        const scores = topList.map((r) => Number(r.score) || 0);
-        const maxS = scores.length ? Math.max(...scores) : 1;
-        const minS = scores.length ? Math.min(...scores, 0) : 0;
-        const spanS = Math.max(maxS - minS, 0.5);
-
-        let extraClaimRow = '';
-        if (cm && cm.best_exact_rank && cm.best_exact_rank > 6 && cm.best_exact_model) {
-          const hit = (activeLmd.top_results || []).find((r) => r.rank === cm.best_exact_rank);
-          const rightTxt = hit
-            ? (hit.probability != null ? `${(hit.probability * 100).toFixed(1)}% · z=${hit.score.toFixed(2)}` : `z=${hit.score.toFixed(2)}`)
-            : `#${cm.best_exact_rank}`;
-          extraClaimRow = `
-            <div class="lmd-rank-row num" style="opacity:0.85">
-              <span class="amber">#${cm.best_exact_rank}</span>
-              <span class="amber" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cm.best_exact_model)}</span>
-              <span class="dim" style="font-size:10.5px">${esc(t.lmdClaimRowNote)}</span>
-              <span class="amber">${esc(rightTxt)}</span>
-            </div>`;
-        }
-
-        const seq = activeLmd.sequence;
-        const seqLine = seq
-          ? t.lmdSeqMeta(seq.autocorrelation, (seq.small_step_share * 100).toFixed(1), activeLmd.evidence?.label || '')
-          : (activeLmd.evidence?.reason || '');
-
-        const testedTimeTxt = activeLmd.tested_at ? fmtFullTime(activeLmd.tested_at) : '';
-        resultHtml = `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:9px;padding-top:8px;border-top:1px solid var(--line);flex-wrap:wrap">
-            <span class="fp-tag fp-ok num">${esc(srcTag)}</span>
-            <span class="dim num" style="font-size:11px">${testedTimeTxt ? `⏰ ${esc(isZh ? `测试时间 ${testedTimeTxt}` : `Tested ${testedTimeTxt}`)}` : ''}</span>
+    if (manualLmdResult?.error) {
+      resultHtml = `<div class="lmd-verdict v-warn">${esc(manualLmdResult.message || manualLmdResult.error)}</div>`;
+    } else if (latestRec) {
+      const srcTag = latestRec.auto_probed
+        ? (isZh
+          ? `🚀 最新盲测 · ${latestRec.probed_model_label || latestRec.probed_model_id} (${latestRec.used_outputs || 1}/3 题)`
+          : `🚀 Latest · ${latestRec.probed_model_label || latestRec.probed_model_id} (${latestRec.used_outputs || 1}/3)`)
+        : (latestRec.auto_from_session
+          ? t.lmdAutoTag(latestRec.used_outputs || 1)
+          : t.lmdManualTag(latestRec.used_outputs || 1));
+      const testedTimeTxt = latestRec.tested_at ? fmtFullTime(latestRec.tested_at) : '';
+      const top1 = latestRec.top_results?.[0];
+      const top1Short = top1
+        ? `#1 ${top1.display_name}${top1.probability != null ? ` ${(top1.probability * 100).toFixed(0)}%` : ''}`
+        : '';
+      resultHtml = `
+        <div class="lmd-hist-box">
+          <div id="lmd-toggle-latest" class="diag-acc-head" style="padding:4px 2px">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+              <span class="fp-tag fp-ok num">${esc(srcTag)}</span>
+              ${!lmdLatestOpen && top1Short ? `<span class="fp-tag num">${esc(top1Short)}</span>` : ''}
+              ${testedTimeTxt ? `<span class="dim num" style="font-size:11px">⏰ ${esc(testedTimeTxt)}</span>` : ''}
+            </div>
+            <span class="fp-tag" style="font-size:10px;padding:0 6px">${esc(lmdLatestOpen ? (isZh ? '收起结果 ▴' : 'Collapse ▴') : (isZh ? '展开结果 ▾' : 'Expand ▾'))}</span>
           </div>
-          ${verdictTxt ? `<div class="lmd-verdict ${verdictCls}">${esc(verdictTxt)}</div>` : ''}
-          ${telHtml}
-          ${topList.length ? `
-            <div style="margin-top:6px">
-              ${topList.map((r, idx) => {
-                const barPct = r.probability != null
-                  ? Math.max(4, Math.round(r.probability * 100))
-                  : Math.max(8, Math.round(((r.score - minS) / spanS) * 100));
-                const barColor = idx === 0 ? 'var(--c-green)' : 'var(--c-agent)';
-                const scoreTxt = r.probability != null
-                  ? `${(r.probability * 100).toFixed(1)}% · z=${r.score.toFixed(2)}`
-                  : `z=${r.score.toFixed(2)}`;
-                return `
-                  <div class="lmd-rank-row num">
-                    <span class="${idx === 0 ? 'green' : 'dim'}" style="font-weight:${idx === 0 ? '600' : '400'}">#${r.rank}</span>
-                    <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                      <span style="font-weight:${idx === 0 ? '600' : '400'}">${esc(r.display_name)}</span>
-                      <span class="dim" style="font-size:10px"> · ${esc(r.family_name)}</span>
-                    </div>
-                    <div class="lmd-bar"><div class="lmd-bar-fill" style="width:${barPct}%;background:${barColor}"></div></div>
-                    <span class="${idx === 0 ? 'green' : 'dim'}" style="font-size:11px;white-space:nowrap">${esc(scoreTxt)}</span>
-                  </div>`;
-              }).join('')}
-              ${extraClaimRow}
-            </div>` : ''}
-          ${seqLine ? `<div class="dim num" style="font-size:10.5px;margin-top:5px">${esc(seqLine)}</div>` : ''}`;
-      }
+          ${lmdLatestOpen ? renderSingleLmdDetail(latestRec, false) : ''}
+        </div>`;
     }
 
-    const histHtml = lmdHistory.length ? `
+    const histHtml = `
       <div class="lmd-hist-box">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-          <span style="font-size:11.5px;font-weight:600">${esc(isZh ? `📜 盲测历史记录 (${lmdHistory.length} 条 · 点击查看详情)` : `📜 Blind-Test History (${lmdHistory.length} · click to inspect)`)}</span>
-          <button id="lmd-clear-all-hist" style="font-size:10px;padding:1px 6px">${esc(isZh ? '清空历史' : 'Clear all')}</button>
+          <button id="lmd-toggle-hist" class="pill${lmdHistOpen ? ' active-pill' : ''} num" style="flex:1;text-align:left;display:flex;justify-content:space-between;align-items:center">
+            <span>${esc(isZh ? `📜 查看盲测历史记录（共 ${lmdHistory.length} 条）` : `📜 Blind-Test History (${lmdHistory.length})`)}</span>
+            <span>${lmdHistOpen ? '▴' : '▾'}</span>
+          </button>
+          <button id="lmd-refresh-hist" title="${esc(isZh ? '重新同步本地历史盲测记录' : 'Reload saved history')}" style="padding:3px 7px">↻</button>
         </div>
-        <div style="max-height:190px;overflow-y:auto;margin-top:2px">
-          ${lmdHistory.map((rec) => {
-            const isSel = rec.id === activeId;
-            const cm = rec.claim_match;
-            const stCls = cm?.status === 'match' ? 'fp-ok'
-              : (cm?.status === 'cross_vendor_sub' ? 'fp-bad' : (cm?.status === 'tier_downgrade' ? 'fp-warn' : ''));
-            const top1 = rec.top_results?.[0];
-            const probStr = top1?.probability != null ? ` ${(top1.probability * 100).toFixed(0)}%` : '';
-            const badgeTxt = top1 ? `#1 ${top1.display_name}${probStr}` : (rec.prediction_name || '--');
-            const mLbl = rec.probed_model_label || cm?.claimed_label || (rec.source === 'manual' ? (isZh ? '手动粘贴' : 'Manual') : 'Session');
-            const srcIcon = rec.source === 'auto_probe' || rec.auto_probed ? '🚀' : (rec.source === 'manual' ? '📝' : '📡');
-            const costStr = rec.telemetry?.cost_usd > 0 ? fmtUsd(rec.telemetry.cost_usd) : '';
-            return `
-              <div class="lmd-hist-row num${isSel ? ' active-hist' : ''}" data-lmd-hist-id="${esc(rec.id)}">
-                <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                  <span class="dim">${esc(fmtFullTime(rec.tested_at))}</span>
-                  <span> · ${srcIcon} <strong>${esc(mLbl)}</strong></span>
-                  <span class="dim"> (${rec.used_outputs || 1}/3)</span>
-                </div>
-                <div style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
-                  <span class="fp-tag ${stCls}">${esc(badgeTxt)}</span>
-                  ${costStr ? `<span class="dim" style="font-size:10.5px">${esc(costStr)}</span>` : ''}
-                  <button data-lmd-del-id="${esc(rec.id)}" title="${esc(isZh ? '删除此条记录' : 'Delete record')}" style="padding:0 5px;font-size:11px;line-height:1.3">×</button>
-                </div>
-              </div>`;
-          }).join('')}
-        </div>
-      </div>` : '';
+        ${lmdHistOpen ? (lmdHistory.length ? `
+          <div style="margin-top:5px">
+            ${lmdHistory.map((rec) => {
+              const isOpen = Boolean(openLmdHistIds[rec.id]);
+              const cm = rec.claim_match;
+              const stCls = cm?.status === 'match' ? 'fp-ok'
+                : (cm?.status === 'cross_vendor_sub' ? 'fp-bad' : (cm?.status === 'tier_downgrade' ? 'fp-warn' : ''));
+              const top1 = rec.top_results?.[0];
+              const probStr = top1?.probability != null ? ` ${(top1.probability * 100).toFixed(0)}%` : '';
+              const badgeTxt = top1 ? `#1 ${top1.display_name}${probStr}` : (rec.prediction_name || '--');
+              const mLbl = rec.probed_model_label || cm?.claimed_label || (rec.source === 'manual' ? (isZh ? '手动粘贴' : 'Manual') : 'Session');
+              const srcIcon = rec.source === 'auto_probe' || rec.auto_probed ? '🚀' : (rec.source === 'manual' ? '📝' : '📡');
+              const costStr = rec.telemetry?.cost_usd > 0 ? fmtUsd(rec.telemetry.cost_usd) : '';
+              return `
+                <div style="margin-top:4px">
+                  <div class="lmd-hist-row num${isOpen ? ' active-hist' : ''}" data-lmd-hist-id="${esc(rec.id)}" style="margin-top:0">
+                    <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                      <span class="dim">${esc(fmtFullTime(rec.tested_at))}</span>
+                      <span> · ${srcIcon} <strong>${esc(mLbl)}</strong></span>
+                      <span class="dim"> (${rec.used_outputs || 1}/3)</span>
+                    </div>
+                    <div style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
+                      <span class="fp-tag ${stCls}">${esc(badgeTxt)}</span>
+                      ${costStr ? `<span class="dim" style="font-size:10.5px">${esc(costStr)}</span>` : ''}
+                      <span class="fp-tag" style="font-size:10px;padding:0 5px">${esc(isOpen ? (isZh ? '收起 ▴' : 'Hide ▴') : (isZh ? '详情 ▾' : 'Details ▾'))}</span>
+                    </div>
+                  </div>
+                  ${isOpen ? `<div class="diag-detail" style="margin-top:3px">${renderSingleLmdDetail(rec, true)}</div>` : ''}
+                </div>`;
+            }).join('')}
+          </div>` : `<div class="dim" style="font-size:11px;margin-top:6px;text-align:center">${esc(isZh ? '暂无历史盲测记录' : 'No blind-test records yet')}</div>`) : ''}
+      </div>`
 
     const estCostLine = isZh
       ? `💰 预计消耗（后台新建空白隐藏探针并自动归档，不携带当前长对话上下文，省 95%+ 输入费）：单题约 ~${fmtTok(estIn1)} 输入 + ~${fmtTok(estOut1)} 输出 Token（约 ${fmtUsd(estUsd1)}）；3 题并发约 ~${fmtTok(estIn1 * 3)} 输入 + ~${fmtTok(estOut1 * 3)} 输出（约 ${fmtUsd(estUsd1 * 3)}，解锁百分比置信度）。`
@@ -3538,7 +3561,7 @@
       lang, activeTab, fpFilter, showUpdateBar, checkingUpdate, updateState,
       lmdDrawerOpen, lmdScoring, lmdCopiedIdx, lmdChallengesLen: lmdChallenges.length, manualLmdResult, openDiagIds,
       lmdSelectedModel, lmdAutoProbing, lmdModelsLen: lmdProbeModels ? lmdProbeModels.length : 0,
-      selectedLmdId, lmdHistIds: lmdHistory.map((r) => r.id).join(','),
+      selectedLmdId, lmdLatestOpen, lmdHistOpen, openLmdHistIds, lmdHistIds: lmdHistory.map((r) => r.id).join(','),
       accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
       selectedAccount, claimingUnassigned, accountsSummary,
       historyRange, historySearch, historySourceFilter, convSort, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
@@ -3871,6 +3894,7 @@
           const rec = { ...data, id: data.id || `probe:${Math.floor(Date.now() / 1000)}`, tested_at: data.tested_at || Math.floor(Date.now() / 1000) };
           manualLmdResult = rec;
           selectedLmdId = rec.id;
+          lmdLatestOpen = true;
           lmdHistory = mergeLmdRecords(Array.isArray(data.history) ? data.history : [rec], lmdHistory);
           writeLocalLmdHistory(lmdHistory);
           fetchQuota(false);
@@ -4027,6 +4051,7 @@
             const rec = { ...data, id: data.id || `manual:${Math.floor(Date.now() / 1000)}`, tested_at: data.tested_at || Math.floor(Date.now() / 1000), source: 'manual' };
             manualLmdResult = rec;
             selectedLmdId = rec.id;
+            lmdLatestOpen = true;
             lmdHistory = mergeLmdRecords(Array.isArray(data.history) ? data.history : [rec], lmdHistory);
             writeLocalLmdHistory(lmdHistory);
           }
@@ -4039,11 +4064,33 @@
       });
     }
 
+    const toggleLatestBtn = document.getElementById('lmd-toggle-latest');
+    if (toggleLatestBtn) {
+      toggleLatestBtn.addEventListener('click', () => {
+        lmdLatestOpen = !lmdLatestOpen;
+        renderAll(true);
+      });
+    }
+
+    const toggleHistBtn = document.getElementById('lmd-toggle-hist');
+    if (toggleHistBtn) {
+      toggleHistBtn.addEventListener('click', () => {
+        lmdHistOpen = !lmdHistOpen;
+        if (lmdHistOpen) fetchLmdHistory(true);
+        renderAll(true);
+      });
+    }
+
+    const refreshLmdHistBtn = document.getElementById('lmd-refresh-hist');
+    if (refreshLmdHistBtn) {
+      refreshLmdHistBtn.addEventListener('click', () => fetchLmdHistory(true));
+    }
+
     main.querySelectorAll('[data-lmd-hist-id]').forEach((row) => {
       row.addEventListener('click', () => {
         const id = row.getAttribute('data-lmd-hist-id') || '';
-        selectedLmdId = id;
-        manualLmdResult = lmdHistory.find((r) => r.id === id) || null;
+        if (!id) return;
+        openLmdHistIds = { ...openLmdHistIds, [id]: !openLmdHistIds[id] };
         renderAll(true);
       });
     });
@@ -4053,9 +4100,10 @@
         ev.stopPropagation();
         const id = btn.getAttribute('data-lmd-del-id') || '';
         if (!id) return;
+        const ok = window.confirm(lang === 'zh' ? '确认永久删除这条盲测历史记录吗？' : 'Permanently delete this blind-test record?');
+        if (!ok) return;
         lmdHistory = lmdHistory.filter((r) => r.id !== id);
-        if (selectedLmdId === id) {
-          selectedLmdId = lmdHistory[0]?.id || '';
+        if (manualLmdResult && manualLmdResult.id === id) {
           manualLmdResult = lmdHistory[0] || null;
         }
         writeLocalLmdHistory(lmdHistory);
@@ -4065,20 +4113,6 @@
         } catch { /* ignore */ }
       });
     });
-
-    const clearAllHistBtn = document.getElementById('lmd-clear-all-hist');
-    if (clearAllHistBtn) {
-      clearAllHistBtn.addEventListener('click', async () => {
-        lmdHistory = [];
-        selectedLmdId = '';
-        manualLmdResult = null;
-        writeLocalLmdHistory([]);
-        renderAll(true);
-        try {
-          await doFetch('/api/lmd/history/delete?id=all');
-        } catch { /* ignore */ }
-      });
-    }
 
     const refreshQuotaBtn = document.getElementById('refresh-quota');
     if (refreshQuotaBtn) refreshQuotaBtn.addEventListener('click', () => fetchQuota(true));
@@ -4415,8 +4449,8 @@
 
   // --- Data fetching ---------------------------------------------------------
 
-  async function fetchLmdHistory() {
-    if (lmdHistoryLoaded) return;
+  async function fetchLmdHistory(force = false) {
+    if (!force && lmdHistoryLoaded) return;
     try {
       const res = await doFetch('/api/lmd/history');
       if (!res.ok) return;
