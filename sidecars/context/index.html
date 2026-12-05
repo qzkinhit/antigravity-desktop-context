@@ -1574,6 +1574,9 @@
     return 'context';
   })();
   let fpFilter = 'all'; // 'all' | 'anomaly' | 'hydrogen'
+  let fpScope = 'session'; // 'session' | '7d' | '30d' | 'all'
+  let fpAccountData = null;
+  let fpAccountLoading = false;
   let accountMode = detectAccountMode(); // 'account' | 'combined'
   let privacyMask = detectPrivacyMask();
   let editingAlias = false;
@@ -1618,6 +1621,9 @@
   let lmdProbeJob = null;
   let lmdProbePollTimer = null;
   let lmdHistory = readLocalLmdHistory();
+  let lmdAllCount = lmdHistory.length;
+  let lmdAccountCounts = {};
+  let lmdManualAccount = '';
   let selectedLmdId = '';
   let lmdHistoryLoaded = false;
   let lmdLatestOpen = true;
@@ -1742,6 +1748,34 @@
   function effectiveAccount() {
     if (accountMode !== 'account') return 'all';
     return selectedAccount || accountsSummary?.active_account || '';
+  }
+
+  function matchesCurrentAccountScope(recAccount) {
+    if (accountMode !== 'account') return true;
+    const target = String(effectiveAccount() || '').trim().toLowerCase();
+    if (!target || target === 'all') return true;
+    const norm = String(recAccount || UNASSIGNED_ACCOUNT).trim().toLowerCase() || UNASSIGNED_ACCOUNT;
+    if (target.startsWith('family:')) {
+      const gid = target.slice(7);
+      const hit = (accountsSummary?.family_groups || []).find((g) => g && g.id === gid);
+      if (hit && Array.isArray(hit.members)) {
+        return hit.members.map((m) => String(m || '').trim().toLowerCase()).includes(norm);
+      }
+    }
+    return norm === target;
+  }
+
+  function currentScopeLabel() {
+    if (accountMode !== 'account') {
+      return lang === 'zh' ? '混合全部账号' : 'All Accounts';
+    }
+    const target = effectiveAccount();
+    if (target && target.startsWith('family:')) {
+      const gid = target.slice(7);
+      const hit = (accountsSummary?.family_groups || []).find((g) => g && g.id === gid);
+      return hit?.name || (lang === 'zh' ? '家庭组' : 'Family Group');
+    }
+    return accountLabel(target || UNASSIGNED_ACCOUNT);
   }
 
   function applyAccountParams(qs) {
@@ -2322,12 +2356,15 @@
     }).join('');
 
     const memberBadge = (useSwarm && c.member_name) ? `<span class="qtag">${esc(c.member_name)}</span>` : '';
+    const acctBadge = (accountMode === 'combined' && c.account) ? `<span class="qtag">${esc(accountLabel(c.account))}</span>` : '';
+    const convPrefix = c.conv_title ? `${c.conv_title} · ` : '';
     return `
       <div class="list-item">
         <div class="list-top">
           <div class="call-head-left">
             <span class="list-name">${esc(c.display_name)}</span>
             ${memberBadge}
+            ${acctBadge}
             ${badgeHtml}
             ${billBadges}
           </div>
@@ -2335,7 +2372,7 @@
         </div>
         ${fpLineHtml}
         <div class="list-sub num">
-          <span>${esc(t.callLine(fmtTime(c.timestamp), fmtTok(c.input_tokens), fmtTok(c.cache_read_tokens), fmtTok(c.output_tokens)))}</span>
+          <span>${esc(convPrefix)}${esc(t.callLine(fmtTime(c.timestamp), fmtTok(c.input_tokens), fmtTok(c.cache_read_tokens), fmtTok(c.output_tokens)))}</span>
           <span>${esc(t.cacheHitShort)} ${c.cache_hit_rate.toFixed(0)}%</span>
         </div>
       </div>`;
@@ -2441,13 +2478,17 @@
   function renderLmdCabin(fpSum) {
     const t = L();
     const isZh = lang === 'zh';
-    if (sessionData?.lmd_analysis && !sessionData.lmd_analysis.error) {
-      lmdHistory = mergeLmdRecords([sessionData.lmd_analysis], lmdHistory);
+    const sessLmd = (sessionData?.lmd_analysis && !sessionData.lmd_analysis.error && matchesCurrentAccountScope(sessionData.lmd_analysis.account))
+      ? sessionData.lmd_analysis
+      : null;
+    if (sessLmd) {
+      lmdHistory = mergeLmdRecords([sessLmd], lmdHistory);
     }
-    const latestRec = (manualLmdResult && !manualLmdResult.error ? manualLmdResult : null)
-      || sessionData?.lmd_analysis
-      || lmdHistory[0]
-      || null;
+    const visibleHistory = lmdHistory.filter((r) => matchesCurrentAccountScope(r?.account));
+    const scopedManual = (manualLmdResult && !manualLmdResult.error && matchesCurrentAccountScope(manualLmdResult.account))
+      ? manualLmdResult
+      : null;
+    const latestRec = scopedManual || sessLmd || visibleHistory[0] || null;
     const probeModels = (Array.isArray(lmdProbeModels) && lmdProbeModels.length) ? lmdProbeModels : DEFAULT_PROBE_MODELS;
     const curProbeModel = probeModels.find((m) => m.id === lmdSelectedModel) || probeModels[0];
     if (curProbeModel && curProbeModel.id !== lmdSelectedModel) {
@@ -2457,6 +2498,20 @@
     const estOut1 = curProbeModel ? curProbeModel.est_out_tokens : 3000;
     const estSec1 = curProbeModel ? (curProbeModel.est_sec || 30) : 30;
     const estUsd1 = curProbeModel ? curProbeModel.est_usd : 0.11;
+
+    const activeExecAcc = String(accountsSummary?.active_account || sessionData?.active_account || UNASSIGNED_ACCOUNT).trim().toLowerCase();
+    const curTargetAcc = String(effectiveAccount() || '').trim().toLowerCase();
+    const viewingDifferentAcc = accountMode === 'account'
+      && Boolean(curTargetAcc)
+      && curTargetAcc !== 'all'
+      && !curTargetAcc.startsWith('family:')
+      && curTargetAcc !== activeExecAcc;
+    const scopeName = currentScopeLabel();
+    const acctList = accountsSummary?.accounts || [];
+    const defaultManualAcc = (accountMode === 'account' && curTargetAcc && curTargetAcc !== 'all' && !curTargetAcc.startsWith('family:'))
+      ? curTargetAcc
+      : activeExecAcc;
+    const manualAccVal = lmdManualAccount || defaultManualAcc;
 
     const claimOptions = [
       ['', t.lmdClaimAuto],
@@ -2486,6 +2541,7 @@
           ? t.lmdAutoTag(latestRec.used_outputs || 1)
           : t.lmdManualTag(latestRec.used_outputs || 1));
       const testedTimeTxt = latestRec.tested_at ? fmtFullTime(latestRec.tested_at) : '';
+      const latestAccTxt = latestRec.account ? accountLabel(latestRec.account) : '';
       const top1 = latestRec.top_results?.[0];
       const top1Short = top1
         ? `#1 ${top1.display_name}${top1.probability != null ? ` ${(top1.probability * 100).toFixed(0)}%` : ''}`
@@ -2495,6 +2551,7 @@
           <div id="lmd-toggle-latest" class="diag-acc-head" style="padding:4px 2px">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
               <span class="fp-tag fp-ok num">${esc(srcTag)}</span>
+              ${latestAccTxt ? `<span class="qtag" style="font-size:10px;padding:0 5px">👤 ${esc(latestAccTxt)}</span>` : ''}
               ${!lmdLatestOpen && top1Short ? `<span class="fp-tag num">${esc(top1Short)}</span>` : ''}
               ${testedTimeTxt ? `<span class="dim num" style="font-size:11px">⏰ ${esc(testedTimeTxt)}</span>` : ''}
             </div>
@@ -2504,18 +2561,33 @@
         </div>`;
     }
 
+    const totalAllCount = Math.max(lmdAllCount, visibleHistory.length);
+    const histTitle = accountMode === 'account'
+      ? (isZh
+        ? `📜 查看 [${scopeName}] 盲测历史（本账号 ${visibleHistory.length} 条${totalAllCount > visibleHistory.length ? ` / 全部 ${totalAllCount} 条` : ''}）`
+        : `📜 [${scopeName}] Blind-Test History (${visibleHistory.length}${totalAllCount > visibleHistory.length ? ` / ${totalAllCount} total` : ''})`)
+      : (isZh
+        ? `📜 查看全部账号盲测历史（共 ${visibleHistory.length} 条）`
+        : `📜 All-Account Blind-Test History (${visibleHistory.length})`);
+
+    const emptyHistMsg = (accountMode === 'account' && totalAllCount > 0)
+      ? (isZh
+        ? `当前账号 [${scopeName}] 暂无盲测记录（其他账号共有 ${totalAllCount} 条，切至对应账号或「混合全部」可查看）`
+        : `No blind-test records for [${scopeName}] yet (${totalAllCount} exist under other accounts)`)
+      : (isZh ? '暂无历史盲测记录' : 'No blind-test records yet');
+
     const histHtml = `
       <div class="lmd-hist-box">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
           <button id="lmd-toggle-hist" class="pill${lmdHistOpen ? ' active-pill' : ''} num" style="flex:1;text-align:left;display:flex;justify-content:space-between;align-items:center">
-            <span>${esc(isZh ? `📜 查看盲测历史记录（共 ${lmdHistory.length} 条）` : `📜 Blind-Test History (${lmdHistory.length})`)}</span>
-            <span>${lmdHistOpen ? '▴' : '▾'}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(histTitle)}</span>
+            <span style="flex-shrink:0;margin-left:6px">${lmdHistOpen ? '▴' : '▾'}</span>
           </button>
-          <button id="lmd-refresh-hist" title="${esc(isZh ? '重新同步本地历史盲测记录' : 'Reload saved history')}" style="padding:3px 7px">↻</button>
+          <button id="lmd-refresh-hist" title="${esc(isZh ? '重新扫描本地数据库并同步该账号历史' : 'Rescan local DBs & sync history')}" style="padding:3px 7px">↻</button>
         </div>
-        ${lmdHistOpen ? (lmdHistory.length ? `
+        ${lmdHistOpen ? (visibleHistory.length ? `
           <div style="margin-top:5px">
-            ${lmdHistory.map((rec) => {
+            ${visibleHistory.map((rec) => {
               const isOpen = Boolean(openLmdHistIds[rec.id]);
               const cm = rec.claim_match;
               const stCls = cm?.status === 'match' ? 'fp-ok'
@@ -2526,6 +2598,7 @@
               const mLbl = rec.probed_model_label || cm?.claimed_label || (rec.source === 'manual' ? (isZh ? '手动粘贴' : 'Manual') : 'Session');
               const srcIcon = rec.source === 'auto_probe' || rec.auto_probed ? '🚀' : (rec.source === 'manual' ? '📝' : '📡');
               const costStr = rec.telemetry?.cost_usd > 0 ? fmtUsd(rec.telemetry.cost_usd) : '';
+              const recAccLbl = rec.account ? accountLabel(rec.account) : '';
               return `
                 <div style="margin-top:4px">
                   <div class="lmd-hist-row num${isOpen ? ' active-hist' : ''}" data-lmd-hist-id="${esc(rec.id)}" style="margin-top:0">
@@ -2533,6 +2606,7 @@
                       <span class="dim">${esc(fmtFullTime(rec.tested_at))}</span>
                       <span> · ${srcIcon} <strong>${esc(mLbl)}</strong></span>
                       <span class="dim"> (${rec.used_outputs || 1}/3)</span>
+                      ${(accountMode === 'combined' && recAccLbl) ? ` <span class="qtag" style="font-size:9.5px;padding:0 4px">${esc(recAccLbl)}</span>` : ''}
                     </div>
                     <div style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
                       <span class="fp-tag ${stCls}">${esc(badgeTxt)}</span>
@@ -2543,36 +2617,47 @@
                   ${isOpen ? `<div class="diag-detail" style="margin-top:3px">${renderSingleLmdDetail(rec, true)}</div>` : ''}
                 </div>`;
             }).join('')}
-          </div>` : `<div class="dim" style="font-size:11px;margin-top:6px;text-align:center">${esc(isZh ? '暂无历史盲测记录' : 'No blind-test records yet')}</div>`) : ''}
-      </div>`
+          </div>` : `<div class="dim" style="font-size:11px;margin-top:6px;text-align:center">${esc(emptyHistMsg)}</div>`) : ''}
+      </div>`;
 
     const estCostLine = isZh
       ? `💰 实测消耗预估（新建空白隐藏探针并自动归档，不带当前对话历史，但含系统提示词 ~${fmtTok(estIn1)} 输入）：单题约 ~${fmtTok(estOut1)} 输出+思考（约 ${fmtUsd(estUsd1)}，耗时 ~${estSec1}s）；3 题并发约 ${fmtUsd(estUsd1 * 3)}（解锁百分比置信度）。`
       : `💰 Est. cost (clean auto-archived probe, ~${fmtTok(estIn1)} sys-prompt in): 1-prompt ~${fmtTok(estOut1)} out+think (~${fmtUsd(estUsd1)}, ~${estSec1}s); 3-prompt suite ~${fmtUsd(estUsd1 * 3)} (unlocks Softmax %).`;
     const orchProbeNote = isZh
-      ? '🧭 选档建议：High 档完全对齐 lm-detector 底库但单题深度思考约 ~9k tok（需 60~100s，约 $0.23/题）；Medium 档兼顾准度与速度（~25s，约 $0.11/题）；Low 档最快最省（~10s，约 $0.07/题）。支持后台异步采样，测完自动落盘到下方历史记录。'
-      : '🧭 Tip: High matches reference bank (~9k think tok, ~60–100s); Medium balances accuracy & speed (~25s); Low is fastest (~10s). Runs asynchronously in background and auto-saves to history.';
+      ? '🧭 选档建议：High 档完全对齐 lm-detector 底库但单题深度思考约 ~9k tok（需 60~100s，约 $0.23/题）；Medium 档兼顾准度与速度（~25s，约 $0.11/题）；Low 档最快最省（~10s，约 $0.07/题）。支持后台异步采样，测完自动按执行账号落盘隔离。'
+      : '🧭 Tip: High matches reference bank (~9k think tok, ~60–100s); Medium balances accuracy & speed (~25s); Low is fastest (~10s). Runs asynchronously in background and auto-tags to the executing account.';
     const isRunning = Boolean(lmdAutoProbing || lmdProbeJob?.running);
     const jobDone = Number(lmdProbeJob?.completed || 0);
     const jobTot = Number(lmdProbeJob?.total || lmdAutoProbing || 1);
     const jobElapsed = lmdProbeJob?.startedAt ? Math.max(0, Math.floor(Date.now() / 1000) - lmdProbeJob.startedAt) : 0;
+    const jobAccTxt = lmdProbeJob?.account ? accountLabel(lmdProbeJob.account) : accountLabel(activeExecAcc);
     const runningBanner = isRunning ? `
       <div class="diag-formula num" style="margin:6px 0 4px;border-left:3px solid var(--c-agent)">
         ${esc(isZh
-          ? `⏳ 后台异步采样中（${lmdProbeJob?.modelLabel || curProbeModel?.label || ''}）：已完成 ${jobDone}/${jobTot} 题 · 已耗时 ${jobElapsed}s（关闭面板也不会中断，完成后自动展开并存入历史记录）`
-          : `⏳ Background probing (${lmdProbeJob?.modelLabel || curProbeModel?.label || ''}): ${jobDone}/${jobTot} done · ${jobElapsed}s elapsed (auto-saves on completion)`)}
+          ? `⏳ 后台异步采样中（${lmdProbeJob?.modelLabel || curProbeModel?.label || ''} · 通道：${jobAccTxt}）：已完成 ${jobDone}/${jobTot} 题 · 已耗时 ${jobElapsed}s（关闭面板也不会中断，测完自动存入 [${jobAccTxt}] 历史）`
+          : `⏳ Background probing (${lmdProbeJob?.modelLabel || curProbeModel?.label || ''} · ${jobAccTxt}): ${jobDone}/${jobTot} done · ${jobElapsed}s elapsed (auto-saves to [${jobAccTxt}])`)}
+      </div>` : '';
+    const diffAccBanner = viewingDifferentAcc ? `
+      <div class="lmd-verdict v-warn" style="margin:5px 0;font-size:11px">
+        ${esc(isZh
+          ? `⚠ 当前正在浏览 [${scopeName}]，但一键发题只能走当前登录通道 [${accountLabel(activeExecAcc)}]，结果会自动归入 [${accountLabel(activeExecAcc)}]。若要实测 [${scopeName}]，请先在软件切换登录该账号（或切换顶部 ⚡ 中转开关）。`
+          : `⚠ Viewing [${scopeName}], but auto-probe executes via active channel [${accountLabel(activeExecAcc)}] and saves under [${accountLabel(activeExecAcc)}]. Switch login (or ⚡ Relay) first to test [${scopeName}].`)}
       </div>` : '';
 
     return `
       <section>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px">
           <h2 style="margin:0">${esc(t.lmdSection)}</h2>
-          <span class="fp-tag fp-ok">${esc(t.lmdZeroNote)}</span>
+          <span class="qtag" style="font-size:10.5px">👤 ${esc(scopeName)}</span>
         </div>
         <div class="lmd-card">
           <div class="lmd-desc">${esc(t.lmdDesc)}</div>
           <div class="lmd-howto">
-            <div class="lmd-howto-title">${esc(isZh ? '🚀 方式一：选模型一键自动发送盲测（免复制粘贴）' : '🚀 Mode 1: One-Click Auto-Send Blind Test')}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+              <div class="lmd-howto-title" style="margin:0">${esc(isZh ? '🚀 方式一：选模型一键自动发送盲测（免复制粘贴）' : '🚀 Mode 1: One-Click Auto-Send Blind Test')}</div>
+              <span class="fp-tag ${viewingDifferentAcc ? 'fp-warn' : 'fp-ok'}" style="font-size:10px">📡 ${esc(isZh ? `发题通道：${accountLabel(activeExecAcc)}` : `Channel: ${accountLabel(activeExecAcc)}`)}</span>
+            </div>
+            ${diffAccBanner}
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:5px 0">
               <select id="lmd-probe-model" style="font-size:11.5px;padding:3px 7px;max-width:100%" ${isRunning ? 'disabled' : ''}>
                 ${probeModels.map((m) => {
@@ -2619,6 +2704,11 @@
                 <span class="dim">${esc(t.lmdClaimLabel)}</span>
                 <select id="lmd-claim-select" style="font-size:11px;padding:2px 6px">
                   ${claimOptions.map(([val, lbl]) => `<option value="${esc(val)}"${lmdManualClaim === val ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}
+                </select>
+                <span class="dim" style="margin-left:4px">${esc(isZh ? '归属账号' : 'Account')}</span>
+                <select id="lmd-manual-acct" style="font-size:11px;padding:2px 6px">
+                  ${acctList.map((a) => `<option value="${esc(a.email)}"${manualAccVal === a.email ? ' selected' : ''}>${esc(accountLabel(a.email))}</option>`).join('')}
+                  <option value="${UNASSIGNED_ACCOUNT}"${manualAccVal === UNASSIGNED_ACCOUNT ? ' selected' : ''}>${esc(t.acctUnassigned)}</option>
                 </select>
               </div>
               <textarea class="lmd-ta" data-lmd-ta="0" placeholder="${esc(t.lmdTaPh1)}">${esc(lmdManualInputs[0] || '')}</textarea>
@@ -2734,20 +2824,71 @@
 
   function renderFingerprintView() {
     const t = L();
-    if (!sessionData) return `<p class="empty">${esc(t.loadingSession)}</p>`;
-    if (sessionData.error === 'no-conversation') return `<p class="empty">${esc(t.noConversation)}</p>`;
-    if (sessionData.error === 'no-database') return `<p class="empty">${esc(t.noDatabase)}</p>`;
-    if (sessionData.error) return `<p class="empty">${esc(t.sessionFailed)}${esc(sessionData.message || sessionData.error)}</p>`;
+    const isZh = lang === 'zh';
+    const isAccountWide = fpScope !== 'session';
+    const scopeName = currentScopeLabel();
+    const acctPrefix = accountMode === 'account' ? (isZh ? '👤 账号' : '👤 Acct ') : (isZh ? '🌐 全部' : '🌐 All ');
+    const scopeBarHtml = `
+      <div class="pills" style="margin-bottom:8px;flex-wrap:wrap">
+        <button class="pill${fpScope === 'session' ? ' active-pill' : ''}" data-fp-scope="session">${esc(isZh ? '📍 当前会话' : '📍 Session')}</button>
+        <button class="pill${fpScope === '7d' ? ' active-pill' : ''}" data-fp-scope="7d">${esc(isZh ? `${acctPrefix}近7天` : `${acctPrefix}7d`)}</button>
+        <button class="pill${fpScope === '30d' ? ' active-pill' : ''}" data-fp-scope="30d">${esc(isZh ? `${acctPrefix}近30天` : `${acctPrefix}30d`)}</button>
+        <button class="pill${fpScope === 'all' ? ' active-pill' : ''}" data-fp-scope="all">${esc(isZh ? `${acctPrefix}全部` : `${acctPrefix}All`)}</button>
+      </div>`;
 
-    const sw = sessionData.swarm;
+    const hdrTitle = isAccountWide
+      ? (isZh ? `${scopeName} · 跨会话降智体检` : `${scopeName} · Account Diagnostics`)
+      : `${t.fpPageHeader}`;
+
+    const topShell = `
+      <div class="top" style="margin-bottom:6px">
+        <div class="model" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          <span class="live on"></span>${esc(hdrTitle)}
+        </div>
+        <div style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
+          ${!isAccountWide ? `<span class="qtag" style="font-size:10px;padding:0 5px">👤 ${esc(scopeName)}</span>` : ''}
+          <button id="refresh-fp" title="${esc(t.fpRefreshTip)}">↻</button>
+        </div>
+      </div>
+      <div class="zero-tok-banner">
+        <div><strong>${esc(t.zeroTokTitle)}</strong></div>
+        <div class="dim">${esc(t.zeroTokSub)}</div>
+      </div>
+      ${scopeBarHtml}`;
+
+    if (isAccountWide) {
+      if (!fpAccountData || fpAccountLoading) {
+        return `${topShell}<p class="empty">${esc(isZh ? `正在汇总 [${scopeName}] 降智档案…` : `Aggregating diagnostics for [${scopeName}]…`)}</p>${renderLmdCabin({})}`;
+      }
+      if (fpAccountData.error) {
+        return `${topShell}<p class="empty">${esc(fpAccountData.message || fpAccountData.error)}</p>${renderLmdCabin({})}`;
+      }
+    } else {
+      if (!sessionData) return `${topShell}<p class="empty">${esc(t.loadingSession)}</p>`;
+      if (sessionData.error === 'no-conversation' || sessionData.error === 'no-database') {
+        return `${topShell}
+          <div class="lmd-howto" style="margin-bottom:10px">
+            <div class="lmd-howto-title">${esc(sessionData.error === 'no-conversation' ? t.noConversation : t.noDatabase)}</div>
+            <div style="margin-top:6px">
+              <button class="pill active-pill" data-fp-scope="7d">${esc(isZh ? `👤 切换到 [${scopeName}] 近 7 天全局体检` : `👤 View [${scopeName}] 7d Account Diagnostics`)}</button>
+            </div>
+          </div>
+          ${renderLmdCabin({})}`;
+      }
+      if (sessionData.error) return `${topShell}<p class="empty">${esc(t.sessionFailed)}${esc(sessionData.message || sessionData.error)}</p>`;
+    }
+
+    const srcData = isAccountWide ? fpAccountData : sessionData;
+    const sw = !isAccountWide ? sessionData.swarm : null;
     const useSwarm = Boolean(sw && sessionScope === 'swarm');
-    const s = useSwarm ? sw.summary : sessionData.summary;
-    const fpSum = (useSwarm ? (sw.fingerprint_summary || sessionData.fingerprint_summary) : sessionData.fingerprint_summary) || {};
-    const bill = (useSwarm ? (sw.billing_diagnostics || sessionData.billing_diagnostics) : sessionData.billing_diagnostics) || {};
-    const allRecent = useSwarm ? (sw.recent_calls || sessionData.recent_calls || []) : (sessionData.recent_calls || []);
-    const timeStr = new Date(sessionData.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const s = (useSwarm ? sw.summary : srcData.summary) || {};
+    const fpSum = (useSwarm ? (sw.fingerprint_summary || srcData.fingerprint_summary) : srcData.fingerprint_summary) || {};
+    const bill = (useSwarm ? (sw.billing_diagnostics || srcData.billing_diagnostics) : srcData.billing_diagnostics) || {};
+    const allRecent = useSwarm ? (sw.recent_calls || srcData.recent_calls || []) : (srcData.recent_calls || []);
+    const timeStr = srcData.updatedAt ? new Date(srcData.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
 
     const tot = Number(fpSum.total_calls || s.calls || 0);
+    const convCnt = Number(s.conversations || 0);
     const dilPct = Number(fpSum.dilution_rate_pct || 0);
     const downCnt = Number(fpSum.downgraded_calls || 0);
     const suspCnt = Number(fpSum.suspect_calls || 0);
@@ -2765,9 +2906,11 @@
 
     const hasDilution = dilPct > 0 || (downCnt + suspCnt) > 0;
     const thinkIsLow = primTier >= 3 && tot >= 3 && avgThinkPct < 8.0 && verCnt > 0;
-    const thinkSubText = primTier >= 3 && verCnt > 0
-      ? (thinkIsLow ? t.fpKpiThinkLow : t.fpKpiThinkGood)
-      : t.fpKpiThinkNeutral(fmtTok(s.thinking_tokens || 0), fmtTok(s.output_tokens || 0));
+    const thinkSubText = tot === 0
+      ? (isZh ? '当前范围暂无调用' : 'No calls in scope')
+      : (primTier >= 3 && verCnt > 0
+        ? (thinkIsLow ? t.fpKpiThinkLow : t.fpKpiThinkGood)
+        : t.fpKpiThinkNeutral(fmtTok(s.thinking_tokens || 0), fmtTok(s.output_tokens || 0)));
 
     const anomalyCalls = allRecent.filter((c) => c.fingerprint?.is_diluted || (c.billing_flags && c.billing_flags.length > 0));
     const hydrogenCalls = allRecent.filter((c) => c.fingerprint?.is_hydrogen || c.fingerprint?.is_hydrogen_sub);
@@ -2775,7 +2918,14 @@
       ? anomalyCalls
       : (fpFilter === 'hydrogen' ? hydrogenCalls : allRecent);
 
-    const isZh = lang === 'zh';
+    const scopeWord = isAccountWide ? (isZh ? '该范围' : 'This scope') : (isZh ? '本会话' : 'This session');
+    const itemCtxPrefix = (it) => {
+      const parts = [];
+      if (it.conv_title) parts.push(it.conv_title);
+      if (accountMode === 'combined' && it.account) parts.push(accountLabel(it.account));
+      return parts.length ? `[${parts.join(' · ')}] ` : '';
+    };
+
     const tinkCnt = Number(fpSum.tink_sig_calls || 0);
     const anthCnt = Number(fpSum.anthropic_sig_calls || 0);
     const routeItems = fpSum.route_items || [];
@@ -2788,56 +2938,56 @@
       {
         id: 'd-route',
         label: t.fpDiagRow1,
-        text: downCnt > 0 ? t.fpDiagHits(downCnt) : t.fpDiagPass,
-        cls: downCnt > 0 ? 'fp-bad' : 'fp-ok',
+        text: tot === 0 ? '--' : (downCnt > 0 ? t.fpDiagHits(downCnt) : t.fpDiagPass),
+        cls: tot === 0 ? '' : (downCnt > 0 ? 'fp-bad' : 'fp-ok'),
         detailHtml: `
           <div>${esc(isZh
-            ? `核对每轮请求的模型档位与网关实际回传的 response_model / #enum_id。本会话共 ${tot} 轮，实测回传真身 ${verCnt} 轮，跨档降级 ${downCnt} 次（其中掺氢 ${Number(fpSum.hydrogen_sub_calls || 0)} 次）。`
+            ? `核对每轮请求的模型档位与网关实际回传的 response_model / #enum_id。${scopeWord}共 ${tot} 轮，实测回传真身 ${verCnt} 轮，跨档降级 ${downCnt} 次（其中掺氢 ${Number(fpSum.hydrogen_sub_calls || 0)} 次）。`
             : `Compares requested tier vs gateway response_model / #enum_id across ${tot} calls (${verCnt} verified, ${downCnt} downgraded).`)}</div>
           ${routeItems.length ? `<div class="diag-win-box num">${routeItems.map((it) => `
             <div class="diag-sub-item">
-              <span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(it.requested_label)} → <strong>${esc(it.response_model || it.executed_label)}</strong>${it.enum_id ? ` (#${it.enum_id})` : ''}
+              <span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(itemCtxPrefix(it))}${esc(it.requested_label)} → <strong>${esc(it.response_model || it.executed_label)}</strong>${it.enum_id ? ` (#${it.enum_id})` : ''}
             </div>`).join('')}</div>` : ''}`,
       },
       {
         id: 'd-think',
         label: t.fpDiagRow2,
-        text: throtCnt > 0 ? t.fpDiagHits(throtCnt) : t.fpDiagPass,
-        cls: throtCnt > 0 ? 'fp-warn' : 'fp-ok',
+        text: tot === 0 ? '--' : (throtCnt > 0 ? t.fpDiagHits(throtCnt) : t.fpDiagPass),
+        cls: tot === 0 ? '' : (throtCnt > 0 ? 'fp-warn' : 'fp-ok'),
         detailHtml: `
           <div>${esc(isZh
-            ? `检测推理模型在长输出时是否出现「思考 Token = 0（思考归零）」或「连续 ≥3 轮思考占比 <2.5%（软降智阉割）」。当前会话平均思考率 ${avgThinkPct.toFixed(1)}%（共思考 ${fmtTok(s.thinking_tokens || 0)} / 总输出 ${fmtTok(s.output_tokens || 0)}）。`
-            : `Checks for 0-thinking bypasses or ≥3 consecutive shallow-thinking turns (<2.5%). Session avg thinking ratio: ${avgThinkPct.toFixed(1)}%.`)}</div>
+            ? `检测推理模型在长输出时是否出现「思考 Token = 0（思考归零）」或「连续 ≥3 轮思考占比 <2.5%（软降智阉割）」。${scopeWord}平均思考率 ${avgThinkPct.toFixed(1)}%（共思考 ${fmtTok(s.thinking_tokens || 0)} / 总输出 ${fmtTok(s.output_tokens || 0)}）。`
+            : `Checks for 0-thinking bypasses or ≥3 consecutive shallow-thinking turns (<2.5%). Avg thinking ratio: ${avgThinkPct.toFixed(1)}%.`)}</div>
           ${thinkItems.length ? `<div class="diag-win-box num">${thinkItems.map((it) => `
             <div class="diag-sub-item">
-              <span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(it.response_model || it.requested_label)} · ${esc(isZh ? `思考 ${fmtTok(it.think_tokens)} / 输出 ${fmtTok(it.out_tokens)} (${it.think_pct}%)` : `think ${fmtTok(it.think_tokens)} / out ${fmtTok(it.out_tokens)} (${it.think_pct}%)`)}
+              <span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(itemCtxPrefix(it))}${esc(it.response_model || it.requested_label)} · ${esc(isZh ? `思考 ${fmtTok(it.think_tokens)} / 输出 ${fmtTok(it.out_tokens)} (${it.think_pct}%)` : `think ${fmtTok(it.think_tokens)} / out ${fmtTok(it.out_tokens)} (${it.think_pct}%)`)}
             </div>`).join('')}</div>` : ''}`,
       },
       {
         id: 'd-speed',
         label: t.fpDiagRow3,
-        text: spdCnt > 0 ? t.fpDiagHits(spdCnt) : t.fpDiagPass,
-        cls: spdCnt > 0 ? 'fp-warn' : 'fp-ok',
+        text: tot === 0 ? '--' : (spdCnt > 0 ? t.fpDiagHits(spdCnt) : t.fpDiagPass),
+        cls: tot === 0 ? '' : (spdCnt > 0 ? 'fp-warn' : 'fp-ok'),
         detailHtml: `
           <div>${esc(isZh
-            ? `即使网关不改模型名字，轻量模型（如 Hydrogen）的物理显存带宽远快于重型旗舰。当高阶模型在浅思考下飙出总速 ≥120~155 tok/s 或纯解码 ≥220 tok/s 时告警。当前会话总均速 ${avgTps.toFixed(1)} tok/s · 纯解码均速 ${avgDecTps.toFixed(1)} tok/s。`
+            ? `即使网关不改模型名字，轻量模型（如 Hydrogen）的物理显存带宽远快于重型旗舰。当高阶模型在浅思考下飙出总速 ≥120~155 tok/s 或纯解码 ≥220 tok/s 时告警。${scopeWord}总均速 ${avgTps.toFixed(1)} tok/s · 纯解码均速 ${avgDecTps.toFixed(1)} tok/s。`
             : `Flags flagship calls exhibiting lightweight Hydrogen physical speed (≥120–155 tok/s overall or ≥220 tok/s pure decode with shallow thinking). Avg: ${avgTps.toFixed(1)} tok/s (pure decode ${avgDecTps.toFixed(1)} tok/s).`)}</div>
           ${speedItems.length ? `<div class="diag-win-box num">${speedItems.map((it) => `
             <div class="diag-sub-item">
-              <span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(it.response_model || it.requested_label)} · ${it.tok_per_sec} tok/s${it.decode_tok_per_sec > 0 ? ` (${esc(t.fpDecodeInline(Math.round(it.decode_tok_per_sec)))})` : ''}
+              <span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(itemCtxPrefix(it))}${esc(it.response_model || it.requested_label)} · ${it.tok_per_sec} tok/s${it.decode_tok_per_sec > 0 ? ` (${esc(t.fpDecodeInline(Math.round(it.decode_tok_per_sec)))})` : ''}
             </div>`).join('')}</div>` : ''}`,
       },
       {
         id: 'd-sig',
         label: t.fpDiagRow4,
-        text: sigBadCnt > 0 ? t.fpDiagHits(sigBadCnt) : t.fpDiagSigOk(sigOkCnt),
-        cls: sigBadCnt > 0 ? 'fp-bad' : (sigOkCnt > 0 ? 'fp-ok' : ''),
+        text: tot === 0 ? '--' : (sigBadCnt > 0 ? t.fpDiagHits(sigBadCnt) : t.fpDiagSigOk(sigOkCnt)),
+        cls: tot === 0 ? '' : (sigBadCnt > 0 ? 'fp-bad' : (sigOkCnt > 0 ? 'fp-ok' : '')),
         detailHtml: `
           <div>${esc(isZh
-            ? `解析本地 Protobuf 思维链中的原厂加密签名头（thought_signature）：Google 原生模型带 Tink AEAD 0x01 头，Claude 带 Anthropic Base64 签名，第三方套壳中转无法伪造。本会话已验真 ${sigOkCnt} 次（Google Tink ${tinkCnt} 次 · Anthropic ${anthCnt} 次），冲突 ${sigBadCnt} 次。`
+            ? `解析本地 Protobuf 思维链中的原厂加密签名头（thought_signature）：Google 原生模型带 Tink AEAD 0x01 头，Claude 带 Anthropic Base64 签名，第三方套壳中转无法伪造。${scopeWord}已验真 ${sigOkCnt} 次（Google Tink ${tinkCnt} 次 · Anthropic ${anthCnt} 次），冲突 ${sigBadCnt} 次。`
             : `Verifies cryptographic thought_signature headers in local Protobuf records: ${sigOkCnt} verified (Google Tink: ${tinkCnt}, Anthropic: ${anthCnt}), ${sigBadCnt} mismatches.`)}</div>
           ${sigItems.length ? `<div class="diag-win-box num">${sigItems.map((it) => `
-            <div class="diag-sub-item"><span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(it.requested_label)} vs sig=${esc(it.sig_kind)}</div>`).join('')}</div>` : ''}`,
+            <div class="diag-sub-item"><span class="amber">${esc(fmtTime(it.timestamp))}</span> · ${esc(itemCtxPrefix(it))}${esc(it.requested_label)} vs sig=${esc(it.sig_kind)}</div>`).join('')}</div>` : ''}`,
       },
       {
         id: 'd-trial',
@@ -2846,10 +2996,10 @@
         cls: trialCnt > 0 ? 'fp-trial' : '',
         detailHtml: `
           <div>${esc(isZh
-            ? `统计后端是否将请求灰度路由至带 -trial 后缀的预览权重（属官方同档灰度测试，不计入异常掺水率）。本会话命中 ${trialCnt} 次。`
-            : `Counts calls routed to official -trial preview weights (${trialCnt} in this session; not counted as dilution).`)}</div>
+            ? `统计后端是否将请求灰度路由至带 -trial 后缀的预览权重（属官方同档灰度测试，不计入异常掺水率）。${scopeWord}命中 ${trialCnt} 次。`
+            : `Counts calls routed to official -trial preview weights (${trialCnt}; not counted as dilution).`)}</div>
           ${trialItems.length ? `<div class="diag-win-box num">${trialItems.map((it) => `
-            <div class="diag-sub-item">${esc(fmtTime(it.timestamp))} · ${esc(it.response_model)}</div>`).join('')}</div>` : ''}`,
+            <div class="diag-sub-item">${esc(fmtTime(it.timestamp))} · ${esc(itemCtxPrefix(it))}${esc(it.response_model)}</div>`).join('')}</div>` : ''}`,
       },
     ];
 
@@ -2863,6 +3013,8 @@
       : allRecent.filter((c) => (c.billing_flags || []).includes('cache_bust')).map((c) => ({
         timestamp: c.timestamp,
         model: c.display_name,
+        conv_title: c.conv_title,
+        account: c.account,
         gap_sec: null,
         prev_in_tokens: 0,
         total_in_tokens: (c.input_tokens || 0) + (c.cache_read_tokens || 0) + (c.cache_write_tokens || 0),
@@ -2878,6 +3030,8 @@
       : allRecent.filter((c) => (c.billing_flags || []).some((f) => f === 'empty_billed' || f === 'rapid_retry')).map((c) => ({
         timestamp: c.timestamp,
         model: c.display_name,
+        conv_title: c.conv_title,
+        account: c.account,
         flags: c.billing_flags || [],
         total_in_tokens: (c.input_tokens || 0) + (c.cache_read_tokens || 0) + (c.cache_write_tokens || 0),
         output_tokens: c.output_tokens || 0,
@@ -2906,8 +3060,8 @@
       {
         id: 'q-cache',
         label: t.fpQRowCache,
-        text: cbCnt > 0 ? t.fpQCacheBustWarn(cbCnt, fmtUsd(cbUsd)) : t.fpQCacheHitOk((s.cache_hit_rate || 0).toFixed(0)),
-        cls: cbCnt > 0 ? 'fp-warn' : 'fp-ok',
+        text: tot === 0 ? '--' : (cbCnt > 0 ? t.fpQCacheBustWarn(cbCnt, fmtUsd(cbUsd)) : t.fpQCacheHitOk((s.cache_hit_rate || 0).toFixed(0))),
+        cls: tot === 0 ? '' : (cbCnt > 0 ? 'fp-warn' : 'fp-ok'),
         detailHtml: `
           <div>${esc(isZh
             ? `同一模型连续对话（间隔 ≤4.5 分钟，排除隔夜自然过期，且未运行 /compact）正常应命中 ≥85% KV 缓存（约 1 折）。若某轮命中率骤降至 <25%，原本可打 1 折的前缀被迫按 100% 全价重算：`
@@ -2917,24 +3071,24 @@
             : 'Extra Cost = (85% × prev_context − cache_read) × (input_rate − cache_rate)')}</div>
           ${cbCnt > 0 && cbItems.length ? `
             <div class="diag-win-box num">
-              <div style="font-weight:600;margin-bottom:2px">${esc(isZh ? `本会话共捕获 ${cbCnt} 次热缓存击穿（合计多耗 ~${fmtUsd(cbUsd)}）：` : `${cbCnt} warm cache busts detected (~${fmtUsd(cbUsd)} extra):`)}</div>
+              <div style="font-weight:600;margin-bottom:2px">${esc(isZh ? `${scopeWord}共捕获 ${cbCnt} 次热缓存击穿（合计多耗 ~${fmtUsd(cbUsd)}）：` : `${cbCnt} warm cache busts detected (~${fmtUsd(cbUsd)} extra):`)}</div>
               ${cbItems.map((it) => `
                 <div class="diag-sub-item">
                   <div style="display:flex;justify-content:space-between;gap:6px">
-                    <span><strong>${esc(fmtTime(it.timestamp))}</strong> · ${esc(it.model)}${it.gap_sec != null ? ` · ${esc(isZh ? `距上轮 ${it.gap_sec}s` : `+${it.gap_sec}s`)}` : ''}</span>
+                    <span><strong>${esc(fmtTime(it.timestamp))}</strong> · ${esc(itemCtxPrefix(it))}${esc(it.model)}${it.gap_sec != null ? ` · ${esc(isZh ? `距上轮 ${it.gap_sec}s` : `+${it.gap_sec}s`)}` : ''}</span>
                     <span class="amber" style="font-weight:600">${it.extra_usd != null ? `+${fmtUsd(it.extra_usd)}` : fmtUsd(it.actual_cost_usd)}</span>
                   </div>
                   <div class="dim">${esc(isZh
                     ? `${it.prev_in_tokens ? `上轮 ${fmtTok(it.prev_in_tokens)} → ` : ''}本轮未命中 ${fmtTok(it.uncached_in_tokens)} / 缓存 ${fmtTok(it.cache_read_tokens)} (命中率 ${it.hit_rate}%)${it.ideal_cost_usd != null ? ` · 实扣 ${fmtUsd(it.actual_cost_usd)} vs 正常缓存约 ${fmtUsd(it.ideal_cost_usd)}` : ''}`
                     : `Uncached ${fmtTok(it.uncached_in_tokens)} / cached ${fmtTok(it.cache_read_tokens)} (${it.hit_rate}% hit)${it.ideal_cost_usd != null ? ` · actual ${fmtUsd(it.actual_cost_usd)} vs ideal ~${fmtUsd(it.ideal_cost_usd)}` : ''}`)}</div>
                 </div>`).join('')}
-            </div>` : `<div class="green" style="margin-top:4px">${esc(isZh ? `✓ 本会话整体缓存命中率 ${(s.cache_hit_rate || 0).toFixed(1)}%，未发生热对话中途缓存击穿。` : `✓ Session cache hit ${(s.cache_hit_rate || 0).toFixed(1)}% — no mid-session warm cache busts.`)}</div>`}`,
+            </div>` : `<div class="green" style="margin-top:4px">${esc(isZh ? `✓ ${scopeWord}整体缓存命中率 ${(s.cache_hit_rate || 0).toFixed(1)}%，未发生热对话中途缓存击穿。` : `✓ Cache hit ${(s.cache_hit_rate || 0).toFixed(1)}% — no mid-session warm cache busts.`)}</div>`}`,
       },
       {
         id: 'q-empty',
         label: t.fpQRowEmpty,
-        text: (empCnt > 0 || retCnt > 0) ? t.fpQEmptyWarn(empCnt, retCnt, fmtUsd(empUsd)) : t.fpDiagPass,
-        cls: (empCnt > 0 || retCnt > 0) ? 'fp-bad' : 'fp-ok',
+        text: tot === 0 ? '--' : ((empCnt > 0 || retCnt > 0) ? t.fpQEmptyWarn(empCnt, retCnt, fmtUsd(empUsd)) : t.fpDiagPass),
+        cls: tot === 0 ? '' : ((empCnt > 0 || retCnt > 0) ? 'fp-bad' : 'fp-ok'),
         detailHtml: `
           <div>${esc(isZh
             ? '排查两类异常烧额度：① 超长思考超时或网关断流导致正式输出 0 token，但仍扣除了 ≥4k 上下文输入费；② 上一轮异常中断后 4 秒内自动重发 ≥15k 大上下文请求（如 xhigh 死循环重试）。'
@@ -2943,10 +3097,10 @@
             <div class="diag-win-box num">
               ${erItems.map((it) => `
                 <div class="diag-sub-item" style="display:flex;justify-content:space-between;gap:6px">
-                  <span><strong>${esc(fmtTime(it.timestamp))}</strong> · ${esc(it.model)} · ${esc(isZh ? `输入 ${fmtTok(it.total_in_tokens)} / 输出 ${fmtTok(it.output_tokens)}` : `in ${fmtTok(it.total_in_tokens)} / out ${fmtTok(it.output_tokens)}`)}</span>
+                  <span><strong>${esc(fmtTime(it.timestamp))}</strong> · ${esc(itemCtxPrefix(it))}${esc(it.model)} · ${esc(isZh ? `输入 ${fmtTok(it.total_in_tokens)} / 输出 ${fmtTok(it.output_tokens)}` : `in ${fmtTok(it.total_in_tokens)} / out ${fmtTok(it.output_tokens)}`)}</span>
                   <span class="amber">${fmtUsd(it.cost_usd)}</span>
                 </div>`).join('')}
-            </div>` : `<div class="green" style="margin-top:4px">${esc(isZh ? '✓ 本会话无 0 输出白扣费或死循环秒级重试。' : '✓ No 0-output billed turns or rapid retry loops in this session.')}</div>`}`,
+            </div>` : `<div class="green" style="margin-top:4px">${esc(isZh ? `✓ ${scopeWord}无 0 输出白扣费或死循环秒级重试。` : '✓ No 0-output billed turns or rapid retry loops.')}</div>`}`,
       },
       {
         id: 'q-gemini',
@@ -2964,20 +3118,70 @@
       },
     ];
 
+    // Empty-session callout when viewing another account in Session mode
+    let zeroSessionBanner = '';
+    if (!isAccountWide && tot === 0 && accountMode === 'account') {
+      const otherAccts = (sessionData.session_accounts || []).filter((a) => !matchesCurrentAccountScope(a));
+      const ownersTxt = otherAccts.length
+        ? (isZh ? `（本会话调用归属：${otherAccts.map((a) => accountLabel(a)).join('、')}）` : ` (this session belongs to: ${otherAccts.map((a) => accountLabel(a)).join(', ')})`)
+        : '';
+      zeroSessionBanner = `
+        <div class="lmd-howto" style="margin-bottom:10px;border-left:3px solid var(--c-amber)">
+          <div class="lmd-howto-title">${esc(isZh ? `ℹ 当前打开的会话在 [${scopeName}] 下无调用记录${ownersTxt}` : `ℹ Current conversation has 0 calls under [${scopeName}]${ownersTxt}`)}</div>
+          <div class="dim" style="margin-top:3px">${esc(isZh
+            ? '由于本会话属于其他账号，直接看「当前会话」会为空。您可以一键切换查看该账号跨会话全局的降智档案与签名真伪，或直接查看下方该账号专属的盲测历史记录：'
+            : 'Switch to Account-Wide diagnostics below to inspect this account’s degradation rate, signatures, and speed across all its conversations:')}</div>
+          <div style="margin-top:6px">
+            <button class="pill active-pill" data-fp-scope="7d">${esc(isZh ? `👤 查看 [${scopeName}] 近 7 天全局降智体检` : `👤 Inspect [${scopeName}] 7d Diagnostics`)}</button>
+          </div>
+        </div>`;
+    }
+
+    // Per-account degradation comparison leaderboard (in Combined mode when viewing Account-Wide scope)
+    let acctCompareHtml = '';
+    const byAccList = isAccountWide && accountMode === 'combined' ? (fpAccountData?.by_account || []) : [];
+    if (byAccList.length > 1) {
+      acctCompareHtml = `
+        <section>
+          <h2>${esc(isZh ? '⚖️ 各账号降智横向对比' : '⚖️ Degradation Comparison by Account')} <span class="hint">${esc(isZh ? '点击切至单账号深挖' : 'Click to inspect')}</span></h2>
+          ${byAccList.map((a) => {
+            const isBad = a.dilution_rate_pct > 0 || a.sig_mismatch_calls > 0;
+            const dilTagCls = isBad ? 'fp-warn' : 'fp-ok';
+            const lmdCnt = Number(lmdAccountCounts[a.account] || 0);
+            const planTag = a.plan ? ` <span class="qtag">${esc(a.plan)}</span>` : '';
+            const lmdTag = lmdCnt > 0 ? ` <span class="qtag">${esc(isZh ? `盲测 ${lmdCnt}` : `LMD ${lmdCnt}`)}</span>` : '';
+            return `
+              <div class="list-item clickable" data-fp-pick-acct="${esc(a.account)}" role="button" tabindex="0">
+                <div class="list-top">
+                  <div class="call-head-left">
+                    <span class="list-name">👤 ${esc(accountLabel(a.account, a.alias))}</span>
+                    ${planTag}${lmdTag}
+                  </div>
+                  <span class="fp-tag ${dilTagCls} num">${esc(isZh ? `掺水 ${a.dilution_rate_pct.toFixed(1)}%` : `${a.dilution_rate_pct.toFixed(1)}% dil`)}</span>
+                </div>
+                <div class="list-sub num">
+                  <span>${esc(isZh ? `${a.calls} 轮 (${a.conversations} 会话) · 思考 ${a.avg_think_pct.toFixed(1)}%` : `${a.calls} calls (${a.conversations} chats) · think ${a.avg_think_pct.toFixed(1)}%`)}</span>
+                  <span>${esc(isZh
+                    ? `${a.avg_decode_tok_per_sec > 0 ? `纯解码 ${a.avg_decode_tok_per_sec.toFixed(0)} tok/s · ` : ''}签名 ${a.sig_verified_calls}${a.cache_bust_calls > 0 ? ` · 击穿 ${a.cache_bust_calls}` : ''}`
+                    : `${a.avg_decode_tok_per_sec > 0 ? `dec ${a.avg_decode_tok_per_sec.toFixed(0)} t/s · ` : ''}sig ${a.sig_verified_calls}${a.cache_bust_calls > 0 ? ` · bust ${a.cache_bust_calls}` : ''}`)}</span>
+                </div>
+              </div>`;
+          }).join('')}
+        </section>`;
+    }
+
+    const spanFooter = isAccountWide
+      ? (isZh ? `${tot} 轮 · ${convCnt} 个会话 (${srcData.start || '--'} ~ ${srcData.end || '--'})` : `${tot} calls · ${convCnt} chats`)
+      : t.callsCount(tot);
+
     return `
-      <div class="top" style="margin-bottom:6px">
-        <div class="model"><span class="live on"></span>${esc(t.fpPageHeader)}</div>
-        <button id="refresh-fp" title="${esc(t.fpRefreshTip)}">↻</button>
-      </div>
-      <div class="zero-tok-banner">
-        <div><strong>${esc(t.zeroTokTitle)}</strong></div>
-        <div class="dim">${esc(t.zeroTokSub)}</div>
-      </div>
+      ${topShell}
+      ${zeroSessionBanner}
       ${(Number(fpSum.orch_worker_calls || 0) > 0 || fpSum.orch_mode_active) ? `
         <div class="lmd-howto" style="margin-bottom:10px">
           <div class="lmd-howto-title">${esc(isZh ? '🧭 已识别 Orchestrator 编排模式（正常切氢不计入异常）' : '🧭 Orchestrator Mode Detected (Expected Hydrogen Worker)')}</div>
           <div class="dim">${esc(isZh
-            ? `Orchestrator 模式本身就是「旗舰（Carbon/Neon/Argon）负责规划 + 派发 Hydrogen 执行子步骤」的官方架构。本会话共 ${Number(fpSum.orch_worker_calls || 0)} 次编排切氢已自动排除，不计入掺水率；若希望全程纯旗舰执行，可在模型选择栏改选直连的 Carbon / Neon。`
+            ? `Orchestrator 模式本身就是「旗舰（Carbon/Neon/Argon）负责规划 + 派发 Hydrogen 执行子步骤」的官方架构。${scopeWord}共 ${Number(fpSum.orch_worker_calls || 0)} 次编排切氢已自动排除，不计入掺水率；若希望全程纯旗舰执行，可在模型选择栏改选直连的 Carbon / Neon。`
             : `Orchestrator intentionally pairs a flagship planner with Hydrogen worker steps (${Number(fpSum.orch_worker_calls || 0)} calls excluded from dilution). Switch to direct Carbon / Neon in the model selector if you want 100% flagship execution.`)}</div>
         </div>` : ''}
       ${sw ? `
@@ -2988,12 +3192,12 @@
       <div class="kpis">
         <div class="kpi">
           <div class="k"><span>${esc(t.fpKpiAnomaly)}</span></div>
-          <div class="v num ${hasDilution ? 'amber' : 'green'}">${dilPct.toFixed(1)}%</div>
-          <div class="s num ${hasDilution ? 'amber' : 'green'}">${esc(hasDilution ? t.fpKpiAnomalySub(downCnt, suspCnt) : t.fpKpiHealthySub)}</div>
+          <div class="v num ${tot === 0 ? 'dim' : (hasDilution ? 'amber' : 'green')}">${tot === 0 ? '--' : `${dilPct.toFixed(1)}%`}</div>
+          <div class="s num ${tot === 0 ? 'dim' : (hasDilution ? 'amber' : 'green')}">${esc(tot === 0 ? (isZh ? '暂无该账号调用' : 'No calls') : (hasDilution ? t.fpKpiAnomalySub(downCnt, suspCnt) : t.fpKpiHealthySub))}</div>
         </div>
         <div class="kpi">
           <div class="k"><span>${esc(t.fpKpiThinkRate)}</span></div>
-          <div class="v num ${thinkIsLow ? 'amber' : ''}">${avgThinkPct.toFixed(1)}%</div>
+          <div class="v num ${tot === 0 ? 'dim' : (thinkIsLow ? 'amber' : '')}">${tot === 0 ? '--' : `${avgThinkPct.toFixed(1)}%`}</div>
           <div class="s num ${thinkIsLow ? 'amber' : (primTier >= 3 && verCnt > 0 ? 'green' : '')}">${esc(thinkSubText)}</div>
         </div>
         <div class="kpi">
@@ -3007,6 +3211,8 @@
           <div class="s num ${sigOkCnt > 0 ? 'green' : ''}">${esc(t.fpKpiSigSub(sigOkCnt))}</div>
         </div>
       </div>
+
+      ${acctCompareHtml}
 
       <section style="margin-top:4px">
         <h2>${esc(t.fpDiagSection)} <span class="hint">${esc(t.fpClickExpandHint)}</span></h2>
@@ -3062,7 +3268,7 @@
           ? filteredCalls.slice(0, 60).map((c) => renderRecentCallRow(c, useSwarm)).join('')
           : `<p class="empty" style="margin:18px 4px">${esc(t.fpNoAnomalyCalls)}</p>`}
       </section>
-      <footer><span>${esc(t.callsCount(tot))}</span><span>${esc(t.updatedAt(timeStr))}</span></footer>`;
+      <footer><span>${esc(spanFooter)}</span><span>${esc(t.updatedAt(timeStr))}</span></footer>`;
   }
 
   function renderSessionView() {
@@ -3339,10 +3545,16 @@
     let peerBanner = '';
     if (isShared) {
       if (w.spent_usd > 0 || (w.peer_est_spent_usd || 0) > 0) {
+        const deltaHint = w.est_method === 'delta'
+          ? `<div class="dim" style="font-size:10px;width:100%;margin-top:2px">${esc(lang === 'zh'
+            ? `ℹ 增量法按 Δ${(w.delta_pct || 0).toFixed(1)}% 期间「仅本机花费」反推；若拼车队友同期也在用，折算总额会偏低（可点「校准」填入参考满额）`
+            : `ℹ Delta estimates from local spend over Δ${(w.delta_pct || 0).toFixed(1)}%; concurrent co-rider usage lowers estimate (click Calibrate to set ref cap)`)}</div>`
+          : '';
         peerBanner = `
-          <div class="peer-note num">
+          <div class="peer-note num" style="flex-wrap:wrap">
             <span>${esc(t.peerBreakdown(fmtUsd(w.spent_usd), ps - 1, fmtUsd(w.peer_est_spent_usd || 0)))}</span>
             ${w.per_person_remaining_usd != null ? `<span class="green">${esc(t.perPersonRemain(fmtUsd(w.per_person_remaining_usd)))}</span>` : ''}
+            ${deltaHint}
           </div>`;
       } else if (w.used_pct != null && w.used_pct > 0) {
         peerBanner = `
@@ -3577,15 +3789,17 @@
   function renderAll(force = false) {
     if (!force && document.activeElement?.classList?.contains('lmd-ta')) return;
     const key = JSON.stringify({
-      lang, activeTab, fpFilter, showUpdateBar, checkingUpdate, updateState,
+      lang, activeTab, fpFilter, fpScope, fpAccountLoading, showUpdateBar, checkingUpdate, updateState,
       lmdDrawerOpen, lmdScoring, lmdCopiedIdx, lmdChallengesLen: lmdChallenges.length, manualLmdResult, openDiagIds,
       lmdSelectedModel, lmdAutoProbing, lmdProbeJob, lmdModelsLen: lmdProbeModels ? lmdProbeModels.length : 0,
       selectedLmdId, lmdLatestOpen, lmdHistOpen, openLmdHistIds, lmdHistIds: lmdHistory.map((r) => r.id).join(','),
+      lmdAllCount, lmdManualAccount,
       accountMode, privacyMask, editingAlias, showTransferForm, transferTargetEmail,
       selectedAccount, claimingUnassigned, accountsSummary,
       historyRange, historySearch, historySourceFilter, convSort, customStart, customEnd, chartMetric, sessionScope, pricingStatus, editingQuotaId,
       report: activeTab === 'context' ? report : null,
       sessionData: (activeTab === 'context' || activeTab === 'session' || activeTab === 'fingerprint') ? sessionData : null,
+      fpAccountData: (activeTab === 'fingerprint' && fpScope !== 'session') ? fpAccountData : null,
       quotaData: (activeTab === 'context' || activeTab === 'quota' || activeTab === 'fingerprint') ? quotaData : null,
       historyData: (activeTab === 'history' || activeTab === 'conversations') ? historyData : null,
       pricingLen: activeTab === 'pricing' ? pricingDraft.length : 0,
@@ -3621,7 +3835,13 @@
         if (activeTab === 'history' || activeTab === 'conversations') fetchHistory();
         if (activeTab === 'pricing') fetchPricing();
         if (activeTab === 'session') fetchSession();
-        if (activeTab === 'fingerprint') { fetchSession(); fetchQuota(false); fetchLmdModels(); fetchLmdHistory(); }
+        if (activeTab === 'fingerprint') {
+          fetchSession();
+          fetchQuota(false);
+          fetchLmdModels();
+          fetchLmdHistory();
+          if (fpScope !== 'session') fetchFpAccount();
+        }
         if (activeTab === 'quota') fetchQuota(false);
       });
     });
@@ -3848,7 +4068,43 @@
     }
 
     const refreshFpBtn = document.getElementById('refresh-fp');
-    if (refreshFpBtn) refreshFpBtn.addEventListener('click', () => { fetchSession(); fetchQuota(true); });
+    if (refreshFpBtn) {
+      refreshFpBtn.addEventListener('click', () => {
+        fetchSession();
+        fetchQuota(true);
+        fetchLmdHistory(true, false);
+        if (fpScope !== 'session') fetchFpAccount();
+      });
+    }
+
+    main.querySelectorAll('[data-fp-scope]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const nextScope = el.getAttribute('data-fp-scope') || 'session';
+        if (nextScope === fpScope) return;
+        fpScope = nextScope;
+        if (fpScope !== 'session') {
+          fetchFpAccount();
+        }
+        renderAll(true);
+      });
+    });
+
+    main.querySelectorAll('[data-fp-pick-acct]').forEach((el) => {
+      const pick = () => {
+        const targetAcc = el.getAttribute('data-fp-pick-acct') || '';
+        if (!targetAcc) return;
+        accountMode = 'account';
+        try { localStorage.setItem(ACCT_MODE_KEY, accountMode); } catch { /* ignore */ }
+        const activeEmail = accountsSummary?.active_account || '';
+        selectedAccount = targetAcc === activeEmail ? '' : targetAcc;
+        renderAll(true);
+        refreshForAccountChange();
+      };
+      el.addEventListener('click', pick);
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); }
+      });
+    });
 
     main.querySelectorAll('[data-fp-filter]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -4013,6 +4269,13 @@
       });
     }
 
+    const lmdManualAcctSel = document.getElementById('lmd-manual-acct');
+    if (lmdManualAcctSel) {
+      lmdManualAcctSel.addEventListener('change', () => {
+        lmdManualAccount = lmdManualAcctSel.value || '';
+      });
+    }
+
     main.querySelectorAll('[data-lmd-ta]').forEach((ta) => {
       ta.addEventListener('input', () => {
         const idx = Number(ta.getAttribute('data-lmd-ta')) || 0;
@@ -4072,17 +4335,33 @@
             claimedFamily,
             claimedLabel,
           });
+          applyAccountParams(qs);
+          const pickedManualAcc = lmdManualAccount || (accountMode === 'account' ? effectiveAccount() : '');
+          if (pickedManualAcc && pickedManualAcc !== 'all' && !pickedManualAcc.startsWith('family:')) {
+            qs.set('targetAccount', pickedManualAcc);
+          }
           const res = await doFetch(`/api/lmd/score?${qs}`);
           const data = await res.json();
           if (data.error && data.error !== 'empty') {
             manualLmdResult = { error: data.error, message: data.message || data.error };
           } else {
-            const rec = { ...data, id: data.id || `manual:${Math.floor(Date.now() / 1000)}`, tested_at: data.tested_at || Math.floor(Date.now() / 1000), source: 'manual' };
+            const rec = {
+              ...data,
+              id: data.id || `manual:${Math.floor(Date.now() / 1000)}`,
+              tested_at: data.tested_at || Math.floor(Date.now() / 1000),
+              source: 'manual',
+            };
             manualLmdResult = rec;
             selectedLmdId = rec.id;
             lmdLatestOpen = true;
-            lmdHistory = mergeLmdRecords(Array.isArray(data.history) ? data.history : [rec], lmdHistory);
-            writeLocalLmdHistory(lmdHistory);
+            if (Array.isArray(data.history)) {
+              lmdHistory = data.history;
+            } else {
+              lmdHistory = mergeLmdRecords([rec], lmdHistory);
+            }
+            if (data.all_records_count != null) lmdAllCount = Number(data.all_records_count);
+            if (data.account_counts) lmdAccountCounts = data.account_counts;
+            writeLocalLmdHistory(mergeLmdRecords([rec], readLocalLmdHistory()));
           }
         } catch (err) {
           manualLmdResult = { error: 'failed', message: err.message || 'Score failed' };
@@ -4138,10 +4417,17 @@
         if (manualLmdResult && manualLmdResult.id === id) {
           manualLmdResult = lmdHistory[0] || null;
         }
-        writeLocalLmdHistory(lmdHistory);
+        writeLocalLmdHistory(readLocalLmdHistory().filter((r) => r && r.id !== id));
         renderAll(true);
         try {
-          await doFetch(`/api/lmd/history/delete?id=${encodeURIComponent(id)}`);
+          const qs = new URLSearchParams({ id });
+          applyAccountParams(qs);
+          const delRes = await doFetch(`/api/lmd/history/delete?${qs}`);
+          const delData = await delRes.json();
+          if (Array.isArray(delData?.records)) lmdHistory = delData.records;
+          if (delData?.all_records_count != null) lmdAllCount = Number(delData.all_records_count);
+          if (delData?.account_counts) lmdAccountCounts = delData.account_counts;
+          renderAll(true);
         } catch { /* ignore */ }
       });
     });
@@ -4492,7 +4778,9 @@
     stopLmdProbePolling();
     lmdProbePollTimer = setInterval(async () => {
       try {
-        const res = await doFetch('/api/lmd/probe/status');
+        const qs = new URLSearchParams();
+        applyAccountParams(qs);
+        const res = await doFetch(`/api/lmd/probe/status?${qs}`);
         if (!res.ok) {
           stopLmdProbePolling();
           lmdAutoProbing = 0;
@@ -4510,19 +4798,27 @@
         stopLmdProbePolling();
         lmdAutoProbing = 0;
         lmdProbeJob = null;
+        if (st.all_records_count != null) lmdAllCount = Number(st.all_records_count);
+        if (st.account_counts) lmdAccountCounts = st.account_counts;
+        if (Array.isArray(st.records)) {
+          lmdHistory = st.records;
+        }
         if (st.result) {
-          manualLmdResult = st.result;
-          selectedLmdId = st.result.id;
-          lmdLatestOpen = true;
-          lmdHistory = mergeLmdRecords(Array.isArray(st.records) ? st.records : [st.result], lmdHistory);
-          writeLocalLmdHistory(lmdHistory);
+          writeLocalLmdHistory(mergeLmdRecords([st.result], readLocalLmdHistory()));
+          const resInScope = matchesCurrentAccountScope(st.result.account);
+          if (resInScope) {
+            manualLmdResult = st.result;
+            selectedLmdId = st.result.id;
+            lmdLatestOpen = true;
+            showToast(lang === 'zh' ? '✓ 盲测完成，已自动存入本账号历史记录' : '✓ Probe complete & saved to history');
+          } else {
+            const targetLbl = accountLabel(st.result.account);
+            showToast(lang === 'zh' ? `✓ 盲测完成，已自动存入执行通道 [${targetLbl}] 的历史记录` : `✓ Probe saved under active channel [${targetLbl}]`);
+          }
           fetchQuota(false);
-          showToast(lang === 'zh' ? '✓ 盲测完成，已自动存入历史记录' : '✓ Probe complete & saved to history');
         } else if (st.job?.error) {
           manualLmdResult = { error: 'failed', message: st.job.error };
         } else if (Array.isArray(st.records) && st.records.length) {
-          lmdHistory = mergeLmdRecords(st.records, lmdHistory);
-          writeLocalLmdHistory(lmdHistory);
           manualLmdResult = st.records[0];
           lmdLatestOpen = true;
         }
@@ -4536,7 +4832,10 @@
   async function fetchLmdHistory(force = false, rescanDb = false) {
     if (!force && lmdHistoryLoaded) return;
     try {
-      const res = await doFetch(rescanDb ? '/api/lmd/history?force=1' : '/api/lmd/history');
+      const qs = new URLSearchParams();
+      if (rescanDb) qs.set('force', '1');
+      applyAccountParams(qs);
+      const res = await doFetch(`/api/lmd/history?${qs}`);
       if (!res.ok) return;
       const data = await res.json();
       lmdHistoryLoaded = true;
@@ -4545,12 +4844,38 @@
         lmdAutoProbing = data.job.total || 1;
         startLmdProbePolling();
       }
+      if (data?.all_records_count != null) lmdAllCount = Number(data.all_records_count);
+      if (data?.account_counts) lmdAccountCounts = data.account_counts;
       if (Array.isArray(data?.records)) {
-        lmdHistory = mergeLmdRecords(data.records, lmdHistory);
-        writeLocalLmdHistory(lmdHistory);
+        lmdHistory = data.records;
+        writeLocalLmdHistory(mergeLmdRecords(data.records, readLocalLmdHistory()));
         renderAll(true);
       }
     } catch { /* ignore */ }
+  }
+
+  async function fetchFpAccount() {
+    if (fpScope === 'session') return;
+    fpAccountLoading = !fpAccountData;
+    if (fpAccountLoading) renderAll(true);
+    try {
+      const qs = new URLSearchParams({ range: fpScope });
+      applyAccountParams(qs);
+      const res = await doFetch(`/api/fingerprint/account?${qs}`);
+      if (!res.ok) throw new Error('need-restart');
+      fpAccountData = await res.json();
+      if (fpAccountData && fpAccountData.accounts_summary) accountsSummary = fpAccountData.accounts_summary;
+    } catch (err) {
+      fpAccountData = {
+        error: 'failed',
+        message: err?.message === 'need-restart'
+          ? (lang === 'zh' ? '请先在插件管理处关闭再开启一次插件，以启用跨会话账号级降智分析接口' : 'Toggle plugin off/on once to enable account-wide fingerprint diagnostics')
+          : (err?.message || 'Fingerprint fetch failed'),
+      };
+    } finally {
+      fpAccountLoading = false;
+      renderAll(true);
+    }
   }
 
   async function fetchLmdModels() {
@@ -4576,8 +4901,16 @@
   }
 
   function refreshForAccountChange() {
-    if (activeTab === 'context' || activeTab === 'fingerprint') {
+    manualLmdResult = null;
+    lmdHistoryLoaded = false;
+    lmdManualAccount = '';
+    fpAccountData = null;
+    if (activeTab === 'context') {
       Promise.all([fetchSession(), fetchQuota(false)]).then(() => renderAll(true));
+    } else if (activeTab === 'fingerprint') {
+      const tasks = [fetchSession(), fetchQuota(false), fetchLmdHistory(true, false)];
+      if (fpScope !== 'session') tasks.push(fetchFpAccount());
+      Promise.all(tasks).then(() => renderAll(true));
     } else if (activeTab === 'session') {
       fetchSession();
     } else if (activeTab === 'quota') {
@@ -4685,6 +5018,7 @@
         renderAll();
       } else if (activeTab === 'fingerprint') {
         const tasks = [fetchSession(), fetchLmdModels(), fetchLmdHistory()];
+        if (fpScope !== 'session' && (!fpAccountData || quotaPollCounter % 5 === 0)) tasks.push(fetchFpAccount());
         if (!quotaData || quotaPollCounter % 5 === 0) tasks.push(fetchQuota(false));
         quotaPollCounter += 1;
         await Promise.all(tasks);

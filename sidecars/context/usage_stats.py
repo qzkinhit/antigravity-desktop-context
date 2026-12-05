@@ -59,6 +59,7 @@ DEFAULT_PRICING: list[dict] = [
 ]
 
 CACHE_SCHEMA_VERSION = 2
+FP_CACHE_SCHEMA_VERSION = 1
 LEDGER_SCHEMA_VERSION = 1
 UNASSIGNED_ACCOUNT = "__unassigned__"
 STEP_FALLBACK_IDX_OFFSET = 1_000_000
@@ -274,6 +275,16 @@ def resolve_model_identity(
 
 
 # --- account ledger ----------------------------------------------------------
+
+
+def display_plan_name(plan: str | None, tier: str | None) -> str:
+    t = (tier or "").strip()
+    p = (plan or "").strip()
+    if "ultra" in t.lower():
+        return "Ultra"
+    if "pro" in t.lower() and not p:
+        return "Pro"
+    return p or t
 
 
 def norm_account(email: str | None) -> str:
@@ -742,7 +753,7 @@ def summarize_ledger(ledger: dict, active_email: str = "") -> dict:
             "email": em,
             "name": meta.get("name") or "",
             "alias": meta.get("alias") or "",
-            "plan": meta.get("plan") or "",
+            "plan": display_plan_name(meta.get("plan"), meta.get("tier")),
             "tier": meta.get("tier") or "",
             "calls": counts.get(em, 0),
             "is_active": em == active,
@@ -1323,9 +1334,18 @@ def parse_lmd_numbers(text: str) -> list[int]:
     return best
 
 
-def extract_lmd_samples(db_path: Path, aliases: dict[str, tuple[str, str]] | None = None) -> list[dict]:
+def extract_lmd_samples(
+    db_path: Path,
+    aliases: dict[str, tuple[str, str]] | None = None,
+    ledger: dict | None = None,
+    account_mode: str = "combined",
+    account_filter: str | None = None,
+    allowed_set: set[str] | None = None,
+    conv_key: str | None = None,
+) -> list[dict]:
     """Auto-extract `lm-detector` 1..355 integer challenge replies from a conversation DB's `steps` table."""
     lookup = aliases if aliases is not None else BUILTIN_MODEL_ALIASES
+    c_key = conv_key or db_path.stem
     uri = "file:" + db_path.as_posix() + "?mode=ro"
     samples: list[dict] = []
     try:
@@ -1374,11 +1394,14 @@ def extract_lmd_samples(db_path: Path, aliases: dict[str, tuple[str, str]] | Non
                     })
 
         if samples:
-            # Refine claimed_family/claimed_label via gen_metadata spans when available
+            # Refine claimed_family/claimed_label and per-turn account attribution via gen_metadata spans
             span_map: dict[int, tuple[str, str]] = {}
-            for _, data in conn.execute("SELECT idx, data FROM gen_metadata ORDER BY idx ASC"):
+            step_gen_map: dict[int, int] = {}
+            last_gm_idx: int | None = None
+            for gm_idx, data in conn.execute("SELECT idx, data FROM gen_metadata ORDER BY idx ASC"):
                 if not data:
                     continue
+                last_gm_idx = int(gm_idx)
                 gm = Msg(data)
                 chat = gm.msg(1)
                 if chat is None:
@@ -1391,16 +1414,37 @@ def extract_lmd_samples(db_path: Path, aliases: dict[str, tuple[str, str]] | Non
                 c21 = chat.str(21)
                 slug, disp = resolve_model_identity(p28, c19, c21, enum_id=enum_id, aliases=lookup)
                 fam, lbl, _, _ = classify_model_tier(slug)
-                if fam == "unknown" and not lbl:
-                    continue
                 for raw in gm.fields.get(2, []):
                     s_list = unpack_varints(raw) if isinstance(raw, bytes) else ([raw] if isinstance(raw, int) else [])
                     for si in s_list:
-                        span_map[int(si)] = (fam, lbl or disp)
+                        step_gen_map[int(si)] = int(gm_idx)
+                        if fam != "unknown" or lbl:
+                            span_map[int(si)] = (fam, lbl or disp)
+
+            fallback_acc = UNASSIGNED_ACCOUNT
+            if ledger is not None:
+                if last_gm_idx is not None:
+                    fallback_acc = event_account(ledger, c_key, last_gm_idx)
+                if fallback_acc == UNASSIGNED_ACCOUNT and isinstance(ledger.get("events"), dict):
+                    prefix = f"{c_key}:"
+                    for ek, ev in ledger["events"].items():
+                        if ek.startswith(prefix) and ev:
+                            fallback_acc = ev
+                            break
+
+            filtered_samples: list[dict] = []
             for s in samples:
                 hit = span_map.get(s["step_idx"])
                 if hit:
                     s["claimed_family"], s["claimed_label"] = hit
+                mapped_gen = step_gen_map.get(s["step_idx"])
+                ev_acc = event_account(ledger, c_key, mapped_gen) if (ledger is not None and mapped_gen is not None) else fallback_acc
+                if ev_acc == UNASSIGNED_ACCOUNT and fallback_acc != UNASSIGNED_ACCOUNT:
+                    ev_acc = fallback_acc
+                s["account"] = ev_acc
+                if matches_account_filter(ev_acc, account_mode, account_filter, allowed_set):
+                    filtered_samples.append(s)
+            samples = filtered_samples
     except sqlite3.Error:
         pass
     finally:
@@ -1952,15 +1996,20 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
                 verified_cnt += 1
         elif st == "trial":
             trial_cnt += 1
-            trial_items.append({
+            t_item = {
                 "idx": c_idx,
                 "timestamp": c_ts,
                 "requested_label": str(fp.get("requested_label") or ""),
                 "response_model": str(fp.get("response_model") or fp.get("executed_label") or ""),
-            })
+            }
+            if fp.get("conv_title"):
+                t_item["conv_title"] = str(fp["conv_title"])
+            if fp.get("account"):
+                t_item["account"] = str(fp["account"])
+            trial_items.append(t_item)
         elif st == "downgraded":
             downgraded_cnt += 1
-            route_items.append({
+            r_item = {
                 "idx": c_idx,
                 "timestamp": c_ts,
                 "requested_label": str(fp.get("requested_label") or ""),
@@ -1968,7 +2017,12 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
                 "response_model": str(fp.get("response_model") or ""),
                 "enum_id": int(fp.get("enum_id") or 0),
                 "is_hydrogen_sub": bool(fp.get("is_hydrogen_sub")),
-            })
+            }
+            if fp.get("conv_title"):
+                r_item["conv_title"] = str(fp["conv_title"])
+            if fp.get("account"):
+                r_item["account"] = str(fp["account"])
+            route_items.append(r_item)
         elif st == "suspect":
             suspect_cnt += 1
         else:
@@ -1982,7 +2036,7 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
                 anthropic_sig_cnt += 1
         if "zero_think" in reasons or "think_throttled" in reasons:
             throttled_cnt += 1
-            think_items.append({
+            th_item = {
                 "idx": c_idx,
                 "timestamp": c_ts,
                 "requested_label": str(fp.get("requested_label") or ""),
@@ -1991,10 +2045,15 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
                 "out_tokens": int(fp.get("out_tokens") or 0),
                 "think_pct": float(fp.get("think_pct") or 0.0),
                 "reason": "zero_think" if "zero_think" in reasons else "think_throttled",
-            })
+            }
+            if fp.get("conv_title"):
+                th_item["conv_title"] = str(fp["conv_title"])
+            if fp.get("account"):
+                th_item["account"] = str(fp["account"])
+            think_items.append(th_item)
         if "hydrogen_speed" in reasons:
             speed_anomaly_cnt += 1
-            speed_items.append({
+            sp_item = {
                 "idx": c_idx,
                 "timestamp": c_ts,
                 "requested_label": str(fp.get("requested_label") or ""),
@@ -2002,16 +2061,26 @@ def summarize_fingerprints(fps: list[dict]) -> dict:
                 "tok_per_sec": float(fp.get("tok_per_sec") or 0.0),
                 "decode_tok_per_sec": float(fp.get("decode_tok_per_sec") or 0.0),
                 "think_pct": float(fp.get("think_pct") or 0.0),
-            })
+            }
+            if fp.get("conv_title"):
+                sp_item["conv_title"] = str(fp["conv_title"])
+            if fp.get("account"):
+                sp_item["account"] = str(fp["account"])
+            speed_items.append(sp_item)
         if "sig_mismatch" in reasons:
             sig_mismatch_cnt += 1
-            sig_mismatch_items.append({
+            sm_item = {
                 "idx": c_idx,
                 "timestamp": c_ts,
                 "requested_label": str(fp.get("requested_label") or ""),
                 "response_model": str(fp.get("response_model") or ""),
                 "sig_kind": str(fp.get("sig_kind") or ""),
-            })
+            }
+            if fp.get("conv_title"):
+                sm_item["conv_title"] = str(fp["conv_title"])
+            if fp.get("account"):
+                sm_item["account"] = str(fp["account"])
+            sig_mismatch_items.append(sm_item)
 
         if fp.get("is_hydrogen"):
             hydrogen_cnt += 1
@@ -2189,7 +2258,7 @@ def analyze_session_billing(
                 flags.append("cache_bust")
                 cache_bust_cnt += 1
                 cache_bust_extra += extra
-                cache_bust_items.append({
+                cb_item = {
                     "idx": int(c.get("idx") if c.get("idx") is not None else idx_pos),
                     "timestamp": ts,
                     "model": cur_model,
@@ -2204,7 +2273,12 @@ def analyze_session_billing(
                     "extra_usd": round(extra, 4),
                     "input_rate": p_in,
                     "cache_rate": p_cr,
-                })
+                }
+                if c.get("conv_title"):
+                    cb_item["conv_title"] = str(c["conv_title"])
+                if c.get("account"):
+                    cb_item["account"] = str(c["account"])
+                cache_bust_items.append(cb_item)
 
         # 2. Empty / timed-out response that still billed significant input tokens
         if out_t == 0 and tot_in >= 4_000 and cost > 0:
@@ -2224,7 +2298,7 @@ def analyze_session_billing(
             retry_cnt += 1
 
         if "empty_billed" in flags or "rapid_retry" in flags:
-            empty_retry_items.append({
+            er_item = {
                 "idx": int(c.get("idx") if c.get("idx") is not None else idx_pos),
                 "timestamp": ts,
                 "model": cur_model,
@@ -2233,7 +2307,12 @@ def analyze_session_billing(
                 "total_in_tokens": tot_in,
                 "output_tokens": out_t,
                 "cost_usd": round(cost, 4),
-            })
+            }
+            if c.get("conv_title"):
+                er_item["conv_title"] = str(c["conv_title"])
+            if c.get("account"):
+                er_item["account"] = str(c["account"])
+            empty_retry_items.append(er_item)
 
         c["billing_flags"] = flags
         if flags:
@@ -2606,7 +2685,15 @@ def aggregate_session(
         "by_model": models_list,
         "fingerprint_summary": self_fp_summary,
         "billing_diagnostics": self_billing,
-        "lmd_samples": extract_lmd_samples(db_path, aliases=aliases),
+        "lmd_samples": extract_lmd_samples(
+            db_path,
+            aliases=aliases,
+            ledger=ledger,
+            account_mode=account_mode,
+            account_filter=account_filter,
+            allowed_set=allowed_set,
+            conv_key=conv_id,
+        ),
         "recent_calls": list(reversed(recent_calls[-80:])),
         "swarm": swarm_obj,
     }
@@ -2747,7 +2834,7 @@ def aggregate_history(
                 ab["account"] = ev_acc
                 ab["name"] = meta.get("name") or ""
                 ab["alias"] = meta.get("alias") or ""
-                ab["plan"] = meta.get("plan") or ""
+                ab["plan"] = display_plan_name(meta.get("plan"), meta.get("tier"))
                 by_account[ev_acc] = ab
             add_to_bucket(ab, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
 
@@ -2833,6 +2920,239 @@ def aggregate_history(
         "by_model": models_list,
         "by_account": accounts_breakdown,
         "conversations": conv_rows[:100],
+    }
+
+
+def load_fp_cache(cache_path: Path | None) -> dict:
+    if not cache_path or not cache_path.is_file():
+        return {"version": FP_CACHE_SCHEMA_VERSION, "files": {}}
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version") == FP_CACHE_SCHEMA_VERSION and isinstance(data.get("files"), dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"version": FP_CACHE_SCHEMA_VERSION, "files": {}}
+
+
+def save_fp_cache(cache_path: Path | None, cache_data: dict) -> None:
+    if not cache_path:
+        return
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(str(cache_path) + ".tmp")
+        tmp.write_text(json.dumps(cache_data, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, cache_path)
+    except OSError:
+        pass
+
+
+def aggregate_fingerprints(
+    conv_dir: Path,
+    range_name: str,
+    start_str: str | None,
+    end_str: str | None,
+    rules: list[dict],
+    fp_cache_path: Path | None,
+    ledger: dict | None = None,
+    account_mode: str = "combined",
+    account_filter: str | None = None,
+    extra_dirs: list[Path] | None = None,
+    catalog_file: str | Path | None = None,
+) -> dict:
+    """Aggregate 5-dimension degradation diagnostics & billing anomalies per account across conversations."""
+    aliases = load_model_catalog(catalog_file)
+    allowed_set = resolve_account_filter_set(ledger, account_mode, account_filter)
+    start_ts, end_ts, start_iso, end_iso = resolve_date_range(range_name, start_str, end_str)
+    fp_cache = load_fp_cache(fp_cache_path)
+    cached_files: dict = fp_cache["files"]
+    cache_dirty = False
+
+    db_sources = collect_db_sources(conv_dir, extra_dirs)
+    live_cache_keys = {ck for ck, _, _ in db_sources}
+    for stale in [k for k in cached_files if k not in live_cache_keys]:
+        del cached_files[stale]
+        cache_dirty = True
+
+    summary = empty_bucket()
+    scoped_fps: list[dict] = []
+    scoped_conv_calls: dict[str, list[dict]] = {}
+    scoped_recent_calls: list[dict] = []
+    scoped_conv_ids: set[str] = set()
+
+    acct_fps: dict[str, list[dict]] = {}
+    acct_conv_calls: dict[tuple[str, str], list[dict]] = {}
+    acct_conv_ids: dict[str, set[str]] = {}
+    accs_meta = (ledger.get("accounts") or {}) if isinstance(ledger, dict) else {}
+
+    min_day: str | None = None
+    max_day: str | None = None
+
+    for cache_key, tag, db_path in db_sources:
+        stamp = db_stamp(db_path)
+        entry = cached_files.get(cache_key)
+        if entry is None or entry.get("stamp") != stamp:
+            try:
+                parsed = parse_db_events(db_path, aliases=aliases)
+                fp_map = extract_db_fingerprints(db_path, aliases=aliases)
+            except (sqlite3.Error, OSError):
+                continue
+            entry = {
+                "stamp": stamp,
+                "source": tag,
+                "title": parsed["title"],
+                "events": parsed["events"],
+                "fps": {str(k): v for k, v in fp_map.items()},
+            }
+            cached_files[cache_key] = entry
+            cache_dirty = True
+
+        conv_id = db_path.stem
+        conv_key = conv_id if tag == "app" else f"{tag}:{conv_id}"
+        conv_title = str(entry.get("title") or conv_id[:8])
+        fp_by_idx: dict = entry.get("fps") or {}
+
+        for ev in entry.get("events") or []:
+            gen_idx, ts, slug, disp, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok = ev
+            if ts < start_ts or ts >= end_ts:
+                continue
+            ev_acc = event_account(ledger, conv_key, gen_idx)
+            pricing = resolve_pricing(slug, rules, aliases)
+            cost, savings = compute_cost(in_tok, cr_tok, cw_tok, out_tok, pricing)
+            mkey = disp or slug or "Unknown Model"
+
+            raw_fp = fp_by_idx.get(str(gen_idx))
+            if isinstance(raw_fp, dict):
+                call_fp = dict(raw_fp)
+                if isinstance(raw_fp.get("reasons"), list):
+                    call_fp["reasons"] = list(raw_fp["reasons"])
+            else:
+                call_fp = _build_call_fingerprint(
+                    req_ident=slug or mkey,
+                    resp_model="",
+                    exec_enum=0,
+                    m20_enum="",
+                    route_channel="gateway",
+                    dur_s=0.0,
+                    ttft_s=0.0,
+                    out_tok=out_tok,
+                    think_tok=think_tok,
+                    lookup=aliases,
+                )
+            call_fp["idx"] = gen_idx
+            call_fp["timestamp"] = ts
+            call_fp["account"] = ev_acc
+            call_fp["conv_id"] = conv_id
+            call_fp["conv_title"] = conv_title
+
+            total_in = in_tok + cr_tok + cw_tok
+            hit_rate = (cr_tok / total_in * 100.0) if total_in > 0 else 0.0
+            c_obj = {
+                "idx": gen_idx,
+                "timestamp": ts,
+                "account": ev_acc,
+                "conv_id": conv_id,
+                "conv_title": conv_title,
+                "source": tag,
+                "model_id": slug,
+                "display_name": mkey,
+                "input_tokens": in_tok,
+                "cache_read_tokens": cr_tok,
+                "cache_write_tokens": cw_tok,
+                "output_tokens": out_tok,
+                "thinking_tokens": think_tok,
+                "response_tokens": resp_tok,
+                "cache_hit_rate": round(hit_rate, 1),
+                "cost_usd": round(cost, 6),
+                "cache_savings_usd": round(savings, 6),
+                "fingerprint": call_fp,
+            }
+
+            acct_fps.setdefault(ev_acc, []).append(call_fp)
+            acct_conv_calls.setdefault((ev_acc, conv_key), []).append(dict(c_obj))
+            acct_conv_ids.setdefault(ev_acc, set()).add(conv_key)
+
+            if not matches_account_filter(ev_acc, account_mode, account_filter, allowed_set):
+                continue
+
+            add_to_bucket(summary, in_tok, cr_tok, cw_tok, out_tok, think_tok, resp_tok, cost, savings)
+            scoped_fps.append(call_fp)
+            scoped_conv_calls.setdefault(conv_key, []).append(c_obj)
+            scoped_recent_calls.append(c_obj)
+            scoped_conv_ids.add(conv_key)
+
+            day_str = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+            if min_day is None or day_str < min_day:
+                min_day = day_str
+            if max_day is None or day_str > max_day:
+                max_day = day_str
+
+    if cache_dirty:
+        save_fp_cache(fp_cache_path, fp_cache)
+
+    scoped_fp_summary = summarize_fingerprints(scoped_fps)
+    scoped_bill_diags = [
+        analyze_session_billing(calls_in_conv, rules, aliases)
+        for calls_in_conv in scoped_conv_calls.values()
+        if calls_in_conv
+    ]
+    scoped_billing = merge_billing_diagnostics(scoped_bill_diags)
+
+    by_account_list: list[dict] = []
+    for acc_key, fps_list in acct_fps.items():
+        afp = summarize_fingerprints(fps_list)
+        acc_diags = [
+            analyze_session_billing(cl, rules, aliases)
+            for (a_k, _), cl in acct_conv_calls.items()
+            if a_k == acc_key and cl
+        ]
+        abill = merge_billing_diagnostics(acc_diags)
+        meta = accs_meta.get(acc_key) if isinstance(accs_meta.get(acc_key), dict) else {}
+        by_account_list.append({
+            "account": acc_key,
+            "name": meta.get("name") or "",
+            "alias": meta.get("alias") or "",
+            "plan": display_plan_name(meta.get("plan"), meta.get("tier")),
+            "calls": afp["total_calls"],
+            "conversations": len(acct_conv_ids.get(acc_key) or set()),
+            "dilution_rate_pct": afp["dilution_rate_pct"],
+            "downgraded_calls": afp["downgraded_calls"],
+            "suspect_calls": afp["suspect_calls"],
+            "throttled_calls": afp["throttled_calls"],
+            "speed_anomaly_calls": afp["speed_anomaly_calls"],
+            "sig_verified_calls": afp["sig_verified_calls"],
+            "sig_mismatch_calls": afp["sig_mismatch_calls"],
+            "tink_sig_calls": afp["tink_sig_calls"],
+            "anthropic_sig_calls": afp["anthropic_sig_calls"],
+            "avg_think_pct": afp["avg_think_pct"],
+            "avg_tok_per_sec": afp["avg_tok_per_sec"],
+            "avg_decode_tok_per_sec": afp["avg_decode_tok_per_sec"],
+            "orch_worker_calls": afp["orch_worker_calls"],
+            "cache_bust_calls": abill["cache_bust_calls"],
+            "cache_bust_extra_usd": abill["cache_bust_extra_usd"],
+            "empty_billed_calls": abill["empty_billed_calls"],
+            "rapid_retry_calls": abill["rapid_retry_calls"],
+            "extra_burn_usd": abill["extra_burn_usd"],
+            "primary_requested_label": afp["primary_requested_label"],
+        })
+    by_account_list.sort(key=lambda x: (1 if x["account"] == UNASSIGNED_ACCOUNT else 0, -x["calls"]))
+
+    scoped_recent_calls.sort(key=lambda c: (c["timestamp"], c["idx"]), reverse=True)
+    fin_summary = finalize_bucket(summary)
+    fin_summary["conversations"] = len(scoped_conv_ids)
+    fin_summary["total_databases"] = len(db_sources)
+
+    return {
+        "range": range_name,
+        "start": start_iso or min_day,
+        "end": end_iso or max_day,
+        "account_mode": account_mode,
+        "account_filter": account_filter or "all",
+        "summary": fin_summary,
+        "fingerprint_summary": scoped_fp_summary,
+        "billing_diagnostics": scoped_billing,
+        "by_account": by_account_list,
+        "recent_calls": scoped_recent_calls[:80],
     }
 
 
@@ -3256,7 +3576,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity usage, token metering, cache hit & USD cost analytics.")
     parser.add_argument(
         "--mode",
-        choices=("session", "history", "pricing", "quota", "sync-ledger", "claim-unassigned", "set-alias", "save-family-group"),
+        choices=("session", "history", "fingerprint", "pricing", "quota", "sync-ledger", "claim-unassigned", "set-alias", "save-family-group"),
         required=True,
     )
     parser.add_argument("--db", help="Conversation .db path (for session mode)")
@@ -3363,6 +3683,23 @@ def main() -> None:
         result = aggregate_quota_windows(
             conv_dir,
             windows_spec,
+            rules,
+            cache_path,
+            ledger=ledger,
+            account_mode=args.account_mode,
+            account_filter=args.account_filter,
+            extra_dirs=extra_dirs,
+            catalog_file=catalog_path,
+        )
+        print(json.dumps(result))
+        return
+
+    if args.mode == "fingerprint":
+        result = aggregate_fingerprints(
+            conv_dir,
+            args.range,
+            args.start,
+            args.end,
             rules,
             cache_path,
             ledger=ledger,

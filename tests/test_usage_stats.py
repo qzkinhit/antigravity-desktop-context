@@ -664,6 +664,101 @@ class UsageStatsTest(unittest.TestCase):
         self.assertAlmostEqual(fp["tok_per_sec"], 92.3, places=1)
         self.assertAlmostEqual(res["fingerprint_summary"]["avg_decode_tok_per_sec"], 120.0, places=1)
 
+    def test_per_account_fingerprint_diagnostics_lmd_isolation_and_ultra_plan(self):
+        """Verify per-account cross-session degradation isolation, lmd sample filtering, and Ultra tier labeling."""
+        now = 1_750_400_000
+        seq_300 = ", ".join(str(((i * 67 + 11) % 355) + 1) for i in range(300))
+        db_a = self.app_dir / "80000000-0000-0000-0000-000000000001.db"
+        db_b = self.app_dir / "80000000-0000-0000-0000-000000000002.db"
+        # Account A: clean Carbon call + blind-test sample
+        make_db(
+            db_a,
+            [{
+                "ts": now - 120,
+                "planner": "gemini-4-carbon-high",
+                "resp_model": "gemini-4-carbon",
+                "display": "Gemini 4 Carbon (High)",
+                "enum_id": 1427,
+                "in": 10_000,
+                "out": 1_000,
+                "think": 500,
+                "sig_blob": f(2, f(1, b"\x01\x58\xd5\x07\x7b" + (b"\xaa" * 80))),
+                "reply_text": seq_300,
+            }],
+            title="请逐项选择 300 个 1 到 355（含端点）的整数。",
+        )
+        # Account B: downgraded Neon -> Hydrogen call (100% dilution)
+        make_db(
+            db_b,
+            [{
+                "ts": now - 60,
+                "planner": "gemini-4-neon-high",
+                "resp_model": "gemini-4-hydrogen",
+                "display": "Gemini 4 Neon (High)",
+                "enum_id": 1525,
+                "in": 10_000,
+                "out": 600,
+                "think": 100,
+            }],
+            title="Account B Chat",
+        )
+        ledger = {
+            "version": 1,
+            "initialized_at": now - 1000,
+            "accounts": {
+                "ultra@example.com": {"email": "ultra@example.com", "name": "Ultra User", "alias": "主力", "plan": "Pro", "tier": "Google AI Ultra"},
+                "pro@example.com": {"email": "pro@example.com", "name": "Pro User", "alias": "副号", "plan": "Pro", "tier": "Google AI Pro"},
+            },
+            "events": {
+                "80000000-0000-0000-0000-000000000001:0": "ultra@example.com",
+                "80000000-0000-0000-0000-000000000002:0": "pro@example.com",
+            },
+        }
+        # 1. Google AI Ultra tier normalizes displayed plan to "Ultra" instead of "Pro"
+        lsum = usage_stats.summarize_ledger(ledger, "ultra@example.com")
+        plans = {a["email"]: a["plan"] for a in lsum["accounts"]}
+        self.assertEqual(plans["ultra@example.com"], "Ultra")
+        self.assertEqual(plans["pro@example.com"], "Pro")
+
+        # 2. extract_lmd_samples isolates by account
+        sess_a_ok = usage_stats.aggregate_session(
+            db_a, self.rules, include_swarm=False, ledger=ledger,
+            account_mode="account", account_filter="ultra@example.com",
+        )
+        sess_a_other = usage_stats.aggregate_session(
+            db_a, self.rules, include_swarm=False, ledger=ledger,
+            account_mode="account", account_filter="pro@example.com",
+        )
+        self.assertEqual(len(sess_a_ok["lmd_samples"]), 1)
+        self.assertEqual(sess_a_ok["lmd_samples"][0]["account"], "ultra@example.com")
+        self.assertEqual(len(sess_a_other["lmd_samples"]), 0)
+
+        # 3. aggregate_fingerprints isolates Account A (0% dilution) vs Account B (100% dilution) and emits by_account leaderboard
+        fp_cache = self.cache_file.parent / "fp-cache.json"
+        fp_a = usage_stats.aggregate_fingerprints(
+            self.app_dir, "all", None, None, self.rules, fp_cache,
+            ledger=ledger, account_mode="account", account_filter="ultra@example.com",
+        )
+        fp_b = usage_stats.aggregate_fingerprints(
+            self.app_dir, "all", None, None, self.rules, fp_cache,
+            ledger=ledger, account_mode="account", account_filter="pro@example.com",
+        )
+        fp_all = usage_stats.aggregate_fingerprints(
+            self.app_dir, "all", None, None, self.rules, fp_cache,
+            ledger=ledger, account_mode="combined",
+        )
+        self.assertEqual(fp_a["summary"]["calls"], 1)
+        self.assertEqual(fp_a["fingerprint_summary"]["dilution_rate_pct"], 0.0)
+        self.assertEqual(fp_a["fingerprint_summary"]["sig_verified_calls"], 1)
+        self.assertEqual(fp_b["summary"]["calls"], 1)
+        self.assertEqual(fp_b["fingerprint_summary"]["dilution_rate_pct"], 100.0)
+        self.assertEqual(fp_b["fingerprint_summary"]["downgraded_calls"], 1)
+        self.assertEqual(len(fp_all["by_account"]), 2)
+        by_acc_map = {x["account"]: x for x in fp_all["by_account"]}
+        self.assertEqual(by_acc_map["ultra@example.com"]["plan"], "Ultra")
+        self.assertEqual(by_acc_map["ultra@example.com"]["dilution_rate_pct"], 0.0)
+        self.assertEqual(by_acc_map["pro@example.com"]["dilution_rate_pct"], 100.0)
+
 
 if __name__ == "__main__":
     unittest.main()

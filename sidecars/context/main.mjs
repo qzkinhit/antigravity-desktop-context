@@ -34,6 +34,7 @@ const DATA_DIR = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || join(HERE, '.dat
 const CATALOG_PATH = join(DATA_DIR, 'model-catalog.json');
 const PRICING_PATH = join(DATA_DIR, 'pricing.json');
 const USAGE_CACHE_PATH = join(DATA_DIR, 'usage-cache.json');
+const FP_CACHE_PATH = join(DATA_DIR, 'fp-cache.json');
 const QUOTA_CONFIG_PATH = join(DATA_DIR, 'quota-config.json');
 const LEDGER_PATH = join(DATA_DIR, 'account-ledger.json');
 const SNAPSHOTS_PATH = join(DATA_DIR, 'account-snapshots.json');
@@ -439,6 +440,29 @@ function resolveAccountScope(accountMode, requestedAccount, activeEmail, ledger 
   return { mode, target, active, defaultScope };
 }
 
+function accountMatchesScope(recAccount, mode, target, ledger = null) {
+  if (mode !== 'account') return true;
+  const f = String(target || '').trim().toLowerCase();
+  if (!f || f === 'all') return true;
+  const norm = String(recAccount || '__unassigned__').trim().toLowerCase() || '__unassigned__';
+  if (f.startsWith('family:')) {
+    const gid = f.slice(7);
+    const fgs = ledger?.family_groups;
+    let members = [];
+    if (Array.isArray(fgs)) {
+      const hit = fgs.find((g) => g && g.id === gid);
+      if (hit && Array.isArray(hit.members)) members = hit.members;
+    } else if (fgs && typeof fgs === 'object' && Array.isArray(fgs[gid]?.members)) {
+      members = fgs[gid].members;
+    }
+    return members.map((m) => String(m || '').trim().toLowerCase()).includes(norm);
+  }
+  if (f.includes(',')) {
+    return f.split(',').map((s) => s.trim()).filter(Boolean).includes(norm);
+  }
+  return norm === f;
+}
+
 async function sessionUsage(conversationId, accountMode = 'combined', requestedAccount = '') {
   if (!UUID.test(conversationId || '')) {
     return { error: 'no-conversation' };
@@ -491,9 +515,16 @@ async function sessionUsage(conversationId, accountMode = 'combined', requestedA
           claimedLabel,
           topK: 8,
         });
+        const lmdAcc = String(
+          lastSample.account
+          || (parsedSession.session_accounts?.length === 1 ? parsedSession.session_accounts[0] : '')
+          || (mode === 'account' && target && !target.startsWith('family:') && target !== 'all' ? target : active)
+          || '__unassigned__',
+        ).trim().toLowerCase();
         lmdAnalysis = {
           ...scored,
           id: `session:${conversationId}:${selected.map((s) => s.step_idx).join('-')}`,
+          account: lmdAcc,
           tested_at: lastSample.timestamp || Math.floor(Date.now() / 1000),
           source: 'session',
           auto_from_session: true,
@@ -548,6 +579,39 @@ async function historyUsage(range, start, end, accountMode = 'combined', request
   }
   if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
   const out = await run(cmd, args, 30000);
+  return {
+    ...JSON.parse(out),
+    active_account: active,
+    accounts_summary: ledger,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+async function fingerprintAccountReport(range = '7d', start = '', end = '', accountMode = 'combined', requestedAccount = '') {
+  const validRange = ['today', '7d', '30d', 'all', 'custom'].includes(range) ? range : '7d';
+  const { live, ledger } = await syncAccountLedger(false);
+  const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+  const { mode, target, active } = resolveAccountScope(accountMode, requestedAccount, defaultActive, ledger);
+  const { cmd, pre } = await findPython();
+  const args = [
+    ...pre,
+    USAGE_SCRIPT,
+    '--mode', 'fingerprint',
+    '--conversations-dir', CONVERSATIONS,
+    ...extraConvArgs(),
+    ...catalogArgs(),
+    '--range', validRange,
+    '--cache-file', FP_CACHE_PATH,
+    '--ledger-file', LEDGER_PATH,
+    '--account-mode', mode,
+    '--account-filter', target,
+  ];
+  if (validRange === 'custom') {
+    if (ISO_DATE.test(start || '')) args.push('--start', start);
+    if (ISO_DATE.test(end || '')) args.push('--end', end);
+  }
+  if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
+  const out = await run(cmd, args, 45000);
   return {
     ...JSON.parse(out),
     active_account: active,
@@ -901,13 +965,13 @@ async function fetchLiveQuota(force = false) {
   let accountTier = '';
   const us = userStatusResp?.userStatus || userStatusResp?.response?.userStatus || userStatusResp;
   if (us && typeof us === 'object') {
-    planName = us.planStatus?.planInfo?.planName
-      || us.userTier?.name
-      || us.planInfo?.planName
-      || '';
+    const rawPlan = String(us.planStatus?.planInfo?.planName || us.planInfo?.planName || '').trim();
     accountEmail = String(us.email || '').trim().toLowerCase();
     accountName = String(us.name || '').trim();
     accountTier = String(us.userTier?.name || '').trim();
+    planName = /ultra/i.test(accountTier)
+      ? 'Ultra'
+      : (/pro/i.test(accountTier) ? 'Pro' : (rawPlan || accountTier));
     const configs = us.cascadeModelConfigData?.clientModelConfigs || [];
     for (const c of configs) {
       const label = c.label || c.displayName || '';
@@ -1045,7 +1109,10 @@ function saveLearnedCaps(scopeKey, wins) {
     let dirty = false;
     for (const wid of VALID_QUOTA_IDS) {
       const w = wins[wid];
-      if (w && w.est_total_usd > 0 && w.spent_usd > 0 && (w.used_pct || 0) >= 8 && w.est_method !== 'learned_cap' && w.est_method !== 'manual_cap') {
+      const enoughSignal = w?.est_method === 'delta'
+        ? ((w.delta_pct || 0) >= 6 && !w.low_confidence)
+        : ((w?.used_pct || 0) >= 8);
+      if (w && w.est_total_usd > 0 && w.spent_usd > 0 && enoughSignal && w.est_method !== 'learned_cap' && w.est_method !== 'manual_cap') {
         const prev = unwrapLearnedCap(cur[wid]);
         const prevCap = prev.cap_usd;
         const winParty = Number(w.party_size) || 1;
@@ -1146,7 +1213,7 @@ async function getQuota(forceLive = false, accountMode = 'combined', requestedAc
     const snap = target === '__unassigned__' ? null : snapForTarget;
     signalSource = target === '__unassigned__' ? 'rolling' : 'snapshot';
     if (snap) {
-      signalPlan = snap.plan || '';
+      signalPlan = /ultra/i.test(String(snap.tier || '')) ? 'Ultra' : (snap.plan || snap.tier || '');
       snapshotSavedAt = snap.saved_at || null;
       signalAvailable = true;
       const stripExpired = (item) => {
@@ -1437,6 +1504,14 @@ app.api('/api/usage/session', async (data) => {
 app.api('/api/usage/history', async (data) => {
   try {
     return await historyUsage(data.range, data.start, data.end, data.accountMode, data.account);
+  } catch (err) {
+    return { error: 'failed', message: err.message };
+  }
+}, 'GET');
+
+app.api('/api/fingerprint/account', async (data) => {
+  try {
+    return await fingerprintAccountReport(data.range, data.start, data.end, data.accountMode, data.account);
   } catch (err) {
     return { error: 'failed', message: err.message };
   }
@@ -1744,9 +1819,11 @@ function saveLmdHistoryRecord(rec) {
   const store = readLmdHistoryStore();
   const id = String(rec.id || `lmd-${Math.floor(Date.now() / 1000)}-${Math.random().toString(36).slice(2, 7)}`);
   const testedAt = Number(rec.tested_at) > 0 ? Number(rec.tested_at) : Math.floor(Date.now() / 1000);
+  const acc = String(rec.account || '').trim().toLowerCase() || '__unassigned__';
   const normalized = {
     ...rec,
     id,
+    account: acc,
     tested_at: testedAt,
   };
   const filtered = store.records.filter((r) => r && r.id !== id);
@@ -1755,6 +1832,89 @@ function saveLmdHistoryRecord(rec) {
   store.records = filtered.slice(0, MAX_LMD_HISTORY);
   writeLmdHistoryStore(store);
   return store.records;
+}
+
+function readRawLedgerEvents() {
+  if (!existsSync(LEDGER_PATH)) return {};
+  try {
+    const raw = JSON.parse(readFileSync(LEDGER_PATH, 'utf8'));
+    return (raw && typeof raw.events === 'object' && raw.events) ? raw.events : {};
+  } catch {
+    return {};
+  }
+}
+
+function resolveConvAccountFromEvents(convIdOrPrefix, eventsMap) {
+  const key = String(convIdOrPrefix || '').trim();
+  if (!key || !eventsMap) return '';
+  const exactPrefix = `${key}:`;
+  for (const [ek, ev] of Object.entries(eventsMap)) {
+    if ((ek.startsWith(exactPrefix) || ek.startsWith(key)) && ev) {
+      return String(ev).trim().toLowerCase();
+    }
+  }
+  return '';
+}
+
+function hydrateLmdRecordAccounts(records, forceWrite = false) {
+  if (!Array.isArray(records) || !records.length) return records || [];
+  const needsHydrate = records.some((r) => r && !r.account);
+  const probePrefixes = new Set();
+  for (const r of records) {
+    if (r?.id && r.id.startsWith('probe:')) {
+      for (const p of r.id.slice(6).split('-')) {
+        if (p.length >= 8) probePrefixes.add(p.slice(0, 8));
+      }
+    }
+  }
+  const hasDupSession = records.some(
+    (r) => r?.id && r.id.startsWith('session:') && !r.telemetry && probePrefixes.has(r.id.split(':')[1]?.slice(0, 8)),
+  );
+  if (!needsHydrate && !hasDupSession && !forceWrite) return records;
+
+  const eventsMap = readRawLedgerEvents();
+  let changed = false;
+  const next = [];
+  for (const r of records) {
+    if (!r) continue;
+    // Remove legacy partial session:<uuid> duplicate if a full probe:<8char> record with telemetry already covers it
+    if (r.id && r.id.startsWith('session:') && !r.telemetry) {
+      const pref = (r.id.split(':')[1] || '').slice(0, 8);
+      if (pref && probePrefixes.has(pref)) {
+        changed = true;
+        continue;
+      }
+    }
+    if (!r.account) {
+      let resolved = '';
+      if (r.id?.startsWith('probe:')) {
+        const pref = r.id.slice(6).split('-')[0];
+        resolved = resolveConvAccountFromEvents(pref, eventsMap);
+      } else if (r.id?.startsWith('session:')) {
+        const cid = r.id.split(':')[1] || '';
+        resolved = resolveConvAccountFromEvents(cid, eventsMap);
+      }
+      next.push({ ...r, account: resolved || '__unassigned__' });
+      changed = true;
+    } else {
+      next.push(r);
+    }
+  }
+  if (changed) {
+    const cur = readLmdHistoryStore();
+    writeLmdHistoryStore({ ...cur, records: next });
+  }
+  return next;
+}
+
+function countRecordsByAccount(records) {
+  const counts = {};
+  for (const r of records || []) {
+    if (!r) continue;
+    const acc = String(r.account || '__unassigned__').trim().toLowerCase() || '__unassigned__';
+    counts[acc] = (counts[acc] || 0) + 1;
+  }
+  return counts;
 }
 
 function deleteLmdHistoryRecord(idOrAll) {
@@ -1772,15 +1932,17 @@ let backfillPromise = null;
 
 async function ensureLmdHistoryBackfilled(forceScan = false) {
   const store = readLmdHistoryStore();
-  if (!forceScan && store.backfilled) return store.records;
+  const hydrated = hydrateLmdRecordAccounts(store.records);
+  if (!forceScan && store.backfilled) return hydrated;
   if (backfillPromise) return backfillPromise;
 
   backfillPromise = (async () => {
     try {
       if (!existsSync(CONVERSATIONS)) {
-        writeLmdHistoryStore({ ...store, backfilled: true });
-        return store.records;
+        writeLmdHistoryStore({ ...store, records: hydrated, backfilled: true });
+        return hydrated;
       }
+      const rawEvents = readRawLedgerEvents();
       const cutoffMs = Date.now() - 14 * 86400 * 1000;
       const candidates = [];
       for (const name of readdirSync(CONVERSATIONS)) {
@@ -1806,12 +1968,20 @@ async function ensureLmdHistoryBackfilled(forceScan = false) {
       const foundTurns = [];
       for (const cand of candidates.slice(-45)) {
         try {
-          const args = [...pre, USAGE_SCRIPT, '--mode', 'session', '--db', cand.path, ...catalogArgs()];
+          const args = [...pre, USAGE_SCRIPT, '--mode', 'session', '--db', cand.path, ...catalogArgs(), '--ledger-file', LEDGER_PATH];
           if (existsSync(PRICING_PATH)) args.push('--pricing-file', PRICING_PATH);
           const parsed = JSON.parse(await run(cmd, args, 12000));
           if (Array.isArray(parsed.lmd_samples) && parsed.lmd_samples.length > 0) {
+            const turnAcc = String(
+              parsed.recent_calls?.[0]?.account
+              || parsed.lmd_samples?.[0]?.account
+              || parsed.session_accounts?.[0]
+              || resolveConvAccountFromEvents(cand.id, rawEvents)
+              || '__unassigned__',
+            ).trim().toLowerCase();
             foundTurns.push({
               convId: cand.id,
+              account: turnAcc,
               birthSec: cand.birthSec,
               mtimeSec: parsed.updated_at || cand.mtimeSec,
               totalCalls: Number(parsed.summary?.calls || 0),
@@ -1825,7 +1995,7 @@ async function ensureLmdHistoryBackfilled(forceScan = false) {
       }
 
       if (foundTurns.length > 0) {
-        // Group concurrent single-call probe DBs launched together on the same model into 3-prompt suites
+        // Group concurrent single-call probe DBs launched together on the same model & account into 3-prompt suites
         const groups = [];
         for (const item of foundTurns) {
           const fam = item.fpSum.primary_requested_family || '';
@@ -1840,6 +2010,7 @@ async function ensureLmdHistoryBackfilled(forceScan = false) {
             && item.samples.length === 1
             && prevGrp.items.length < 3
             && prevGrp.fam === fam
+            && prevGrp.account === item.account
             && sameBurst
           ) {
             prevGrp.items.push(item);
@@ -1848,6 +2019,7 @@ async function ensureLmdHistoryBackfilled(forceScan = false) {
             groups.push({
               isSingleProbe: item.totalCalls === 1 && item.samples.length === 1,
               fam,
+              account: item.account,
               firstBirthSec: item.birthSec || 0,
               lastTs: item.mtimeSec,
               items: [item],
@@ -1893,6 +2065,7 @@ async function ensureLmdHistoryBackfilled(forceScan = false) {
           saveLmdHistoryRecord({
             ...scored,
             id: recId,
+            account: grp.account || '__unassigned__',
             tested_at: grp.lastTs,
             source: isAuto ? 'auto_probe' : 'session',
             auto_probed: isAuto,
@@ -1916,12 +2089,14 @@ async function ensureLmdHistoryBackfilled(forceScan = false) {
       }
 
       const finalStore = readLmdHistoryStore();
-      writeLmdHistoryStore({ ...finalStore, backfilled: true });
-      return finalStore.records;
+      const cleaned = hydrateLmdRecordAccounts(finalStore.records);
+      writeLmdHistoryStore({ ...finalStore, records: cleaned, backfilled: true });
+      return cleaned;
     } catch {
       const cur = readLmdHistoryStore();
-      writeLmdHistoryStore({ ...cur, backfilled: true });
-      return cur.records;
+      const cleaned = hydrateLmdRecordAccounts(cur.records);
+      writeLmdHistoryStore({ ...cur, records: cleaned, backfilled: true });
+      return cleaned;
     } finally {
       backfillPromise = null;
     }
@@ -2162,6 +2337,7 @@ let activeAutoProbeLock = false;
 let probeJob = {
   id: '',
   running: false,
+  account: '',
   modelId: '',
   modelLabel: '',
   total: 0,
@@ -2174,12 +2350,14 @@ let probeJob = {
   resultId: '',
 };
 
-async function executeAutoProbeJob(cleanModel, displayLabel, n, lang) {
+async function executeAutoProbeJob(cleanModel, displayLabel, n, lang, execAccount = '__unassigned__') {
   const jobId = `job:${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const normAcc = String(execAccount || '__unassigned__').trim().toLowerCase() || '__unassigned__';
   activeAutoProbeLock = true;
   probeJob = {
     id: jobId,
     running: true,
+    account: normAcc,
     modelId: cleanModel,
     modelLabel: displayLabel,
     total: n,
@@ -2267,6 +2445,7 @@ async function executeAutoProbeJob(cleanModel, displayLabel, n, lang) {
     const record = {
       ...scored,
       id: recId,
+      account: normAcc,
       tested_at: nowSec,
       source: 'auto_probe',
       auto_probed: true,
@@ -2323,14 +2502,31 @@ async function runAutoProbe(modelId, count = 1, lang = 'zh') {
     throw new Error(lang === 'zh' ? '已有自动盲测正在后台运行，请稍候…' : 'A probe is already running, please wait…');
   }
   const { cleanModel, displayLabel, n } = await prepareProbeModel(modelId, count);
-  return executeAutoProbeJob(cleanModel, displayLabel, n, lang);
+  const { live, ledger } = await syncAccountLedger(false);
+  const execAcc = String(ledger?.active_account || live.account?.email || '__unassigned__').trim().toLowerCase();
+  return executeAutoProbeJob(cleanModel, displayLabel, n, lang, execAcc);
 }
 
 app.api('/api/lmd/history', async (data) => {
   try {
     const force = data?.force === '1' || data?.force === 'true';
-    const records = await ensureLmdHistoryBackfilled(force);
-    return { records, job: probeJob, updatedAt: new Date().toISOString() };
+    const [{ live, ledger }, allRecords] = await Promise.all([
+      syncAccountLedger(false),
+      ensureLmdHistoryBackfilled(force),
+    ]);
+    const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+    const { mode, target, active } = resolveAccountScope(data?.accountMode, data?.account, defaultActive, ledger);
+    const scoped = allRecords.filter((r) => accountMatchesScope(r?.account, mode, target, ledger));
+    return {
+      records: scoped,
+      all_records_count: allRecords.length,
+      account_counts: countRecordsByAccount(allRecords),
+      account_mode: mode,
+      account_filter: target,
+      active_account: active,
+      job: probeJob,
+      updatedAt: new Date().toISOString(),
+    };
   } catch (err) {
     return { error: 'failed', message: err.message, records: readLmdHistoryStore().records, job: probeJob };
   }
@@ -2339,8 +2535,20 @@ app.api('/api/lmd/history', async (data) => {
 app.api('/api/lmd/history/delete', async (data) => {
   try {
     const id = String(data.id || '').trim();
-    const records = id ? deleteLmdHistoryRecord(id) : readLmdHistoryStore().records;
-    return { records, updatedAt: new Date().toISOString() };
+    const allRecords = id ? deleteLmdHistoryRecord(id) : readLmdHistoryStore().records;
+    const { live, ledger } = await syncAccountLedger(false);
+    const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+    const { mode, target, active } = resolveAccountScope(data?.accountMode, data?.account, defaultActive, ledger);
+    const scoped = allRecords.filter((r) => accountMatchesScope(r?.account, mode, target, ledger));
+    return {
+      records: scoped,
+      all_records_count: allRecords.length,
+      account_counts: countRecordsByAccount(allRecords),
+      account_mode: mode,
+      account_filter: target,
+      active_account: active,
+      updatedAt: new Date().toISOString(),
+    };
   } catch (err) {
     return { error: 'failed', message: err.message, records: [] };
   }
@@ -2360,25 +2568,40 @@ app.api('/api/lmd/probe/start', async (data) => {
       return { started: false, alreadyRunning: true, job: probeJob };
     }
     const lang = data.lang === 'en' ? 'en' : 'zh';
-    const { cleanModel, displayLabel, n } = await prepareProbeModel(data.model, data.count);
+    const [{ cleanModel, displayLabel, n }, { live, ledger }] = await Promise.all([
+      prepareProbeModel(data.model, data.count),
+      syncAccountLedger(false),
+    ]);
+    // Auto-probes execute via the currently active login/relay channel — always attribute to actual executing account
+    const execAcc = String(ledger?.active_account || live.account?.email || '__unassigned__').trim().toLowerCase();
     // Launch asynchronously so Antigravity IPC bridge never times out on 60–120s High-thinking probes
-    executeAutoProbeJob(cleanModel, displayLabel, n, lang).catch(() => {});
+    executeAutoProbeJob(cleanModel, displayLabel, n, lang, execAcc).catch(() => {});
     return { started: true, job: probeJob };
   } catch (err) {
     return { error: 'failed', message: err.message };
   }
 }, 'GET');
 
-app.api('/api/lmd/probe/status', async () => {
+app.api('/api/lmd/probe/status', async (data) => {
   try {
     const store = readLmdHistoryStore();
+    const allRecords = hydrateLmdRecordAccounts(store.records);
+    const { live, ledger } = await syncAccountLedger(false);
+    const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+    const { mode, target, active } = resolveAccountScope(data?.accountMode, data?.account, defaultActive, ledger);
+    const scoped = allRecords.filter((r) => accountMatchesScope(r?.account, mode, target, ledger));
     const matched = probeJob.resultId
-      ? store.records.find((r) => r.id === probeJob.resultId) || store.records[0] || null
+      ? allRecords.find((r) => r.id === probeJob.resultId) || null
       : null;
     return {
       job: probeJob,
       result: matched,
-      records: store.records,
+      records: scoped,
+      all_records_count: allRecords.length,
+      account_counts: countRecordsByAccount(allRecords),
+      account_mode: mode,
+      account_filter: target,
+      active_account: active,
       updatedAt: new Date().toISOString(),
     };
   } catch (err) {
@@ -2414,22 +2637,38 @@ app.api('/api/lmd/score', async (data) => {
     const rawOutputs = typeof data.outputs === 'string' ? JSON.parse(data.outputs) : data.outputs;
     const claimedFamily = String(data.claimedFamily || '').trim();
     const claimedLabel = String(data.claimedLabel || '').trim();
-    const scored = await scoreOutputsWithDetector(rawOutputs, DATA_DIR, {
-      claimedFamily,
-      claimedLabel,
-      topK: 10,
-    });
+    const [{ live, ledger }, scored] = await Promise.all([
+      syncAccountLedger(false),
+      scoreOutputsWithDetector(rawOutputs, DATA_DIR, {
+        claimedFamily,
+        claimedLabel,
+        topK: 10,
+      }),
+    ]);
     if (scored && !scored.error) {
+      const defaultActive = ledger?.active_account || live.account?.email || '__unassigned__';
+      const { mode, target, active } = resolveAccountScope(data?.accountMode, data?.account, defaultActive, ledger);
+      const explicitAcc = String(data?.targetAccount || '').trim().toLowerCase();
+      const recAcc = explicitAcc
+        || (mode === 'account' && target && !target.startsWith('family:') && target !== 'all' ? target : active)
+        || '__unassigned__';
       const nowSec = Math.floor(Date.now() / 1000);
       const record = {
         ...scored,
         id: `manual:${nowSec}-${Math.random().toString(36).slice(2, 6)}`,
+        account: recAcc,
         tested_at: nowSec,
         source: 'manual',
         probed_model_label: claimedLabel || claimedFamily || 'Manual Paste',
       };
-      const history = saveLmdHistoryRecord(record);
-      return { ...record, history };
+      const allHistory = saveLmdHistoryRecord(record);
+      const scopedHistory = allHistory.filter((r) => accountMatchesScope(r?.account, mode, target, ledger));
+      return {
+        ...record,
+        history: scopedHistory,
+        all_records_count: allHistory.length,
+        account_counts: countRecordsByAccount(allHistory),
+      };
     }
     return scored;
   } catch (err) {
